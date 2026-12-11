@@ -75,6 +75,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
     private MediaInfo? _currentMedia;
     private OutputFolderMode _outputFolderMode = OutputFolderMode.SameAsSource;
     private string _customOutputFolder = string.Empty;
+    private string _outputSubfolderName = AppSettings.DefaultSubfolderName;
     private EncoderSelection? _preferredEncoderToRestore;
     private bool _hasEnabledSegments;
     private bool _disposed;
@@ -189,6 +190,15 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
                 return $"Remplacement de la source : {targetFileName}";
             }
 
+            if (_outputFolderMode == OutputFolderMode.SubfolderWithOriginalName)
+            {
+                string effectiveExt = ExportPlanner.ResolveOutputExtension(sourceExt, Mode);
+                string targetFileName = string.Equals(effectiveExt, sourceExt, StringComparison.OrdinalIgnoreCase)
+                    ? (media is not null ? Path.GetFileName(media.Path) : "video.mp4")
+                    : $"{sourceName}{effectiveExt}";
+                return $"Sous-dossier « {_outputSubfolderName} » : {targetFileName}";
+            }
+
             string stem = ExportPlanner.BuildFileName(
                 FileNamePattern,
                 sourceName,
@@ -251,10 +261,11 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         _preferredEncoderToRestore = encoder;
     }
 
-    public void ConfigureOutputLocation(OutputFolderMode folderMode, string customFolder)
+    public void ConfigureOutputLocation(OutputFolderMode folderMode, string customFolder, string? subfolderName = null)
     {
         _outputFolderMode = folderMode;
         _customOutputFolder = customFolder?.Trim() ?? string.Empty;
+        _outputSubfolderName = ExportPlanner.SanitizeSubfolderName(subfolderName);
         OutputFolder = ResolveTargetOutputFolder(_currentMedia);
         OnPropertyChanged(nameof(PreviewFileName));
     }
@@ -286,9 +297,18 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
             return _customOutputFolder;
         }
 
-        return media is not null
-            ? Path.GetDirectoryName(media.Path) ?? string.Empty
-            : string.Empty;
+        if (media is null)
+        {
+            return string.Empty;
+        }
+
+        string sourceDir = Path.GetDirectoryName(media.Path) ?? string.Empty;
+        if (_outputFolderMode == OutputFolderMode.SubfolderWithOriginalName && !string.IsNullOrEmpty(sourceDir))
+        {
+            return Path.Combine(sourceDir, _outputSubfolderName);
+        }
+
+        return sourceDir;
     }
 
     public void NotifySegmentsChanged()
@@ -429,12 +449,24 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         }
 
         bool isOverwriteSource = _outputFolderMode == OutputFolderMode.OverwriteSource;
+        bool isSubfolderOriginalName = _outputFolderMode == OutputFolderMode.SubfolderWithOriginalName;
+
         if (isOverwriteSource && outputType == ExportOutputType.SeparateSegments && enabledSegments.Count > 1)
         {
             if (_errorPrompt is not null)
             {
                 await _errorPrompt.Invoke(
                     "L'option « Écraser la vidéo source » ne peut remplacer le fichier d'origine que par une seule vidéo.\n\nUtilisez « Exporter en une seule vidéo » ou n'incluez qu'un seul segment.");
+            }
+            return;
+        }
+
+        if (isSubfolderOriginalName && outputType == ExportOutputType.SeparateSegments && enabledSegments.Count > 1)
+        {
+            if (_errorPrompt is not null)
+            {
+                await _errorPrompt.Invoke(
+                    "L'option « Sous-dossier du dossier source (nom d'origine conservé) » ne peut créer qu'une seule vidéo portant le nom d'origine.\n\nUtilisez « Exporter en une seule vidéo » ou n'incluez qu'un seul segment.");
             }
             return;
         }
@@ -461,7 +493,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         (EncoderKind resolvedEncoder, bool allowCpuFallback) = ResolveEncoderChoice();
         HashSet<Guid>? preciseOverrideIds = null;
         ExportMode batchDefaultMode = Mode;
-        bool allowPerSegmentPrecise = outputType == ExportOutputType.SeparateSegments && !isOverwriteSource;
+        bool allowPerSegmentPrecise = outputType == ExportOutputType.SeparateSegments && !isOverwriteSource && !isSubfolderOriginalName;
 
         if (Mode == ExportMode.Fast)
         {
@@ -517,7 +549,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
             }
         }
 
-        if (outputType == ExportOutputType.SingleVideo || (isOverwriteSource && enabledSegments.Count == 1))
+        if (outputType == ExportOutputType.SingleVideo || ((isOverwriteSource || isSubfolderOriginalName) && enabledSegments.Count == 1))
         {
             await PrepareAndExecuteSingleVideoAsync(
                 media,
@@ -526,7 +558,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
                 batchDefaultMode,
                 resolvedEncoder,
                 allowCpuFallback,
-                isOverwriteSource);
+                isOverwriteSource,
+                isSubfolderOriginalName);
             return;
         }
 
@@ -580,7 +613,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         ExportMode effectiveMode,
         EncoderKind resolvedEncoder,
         bool allowCpuFallback,
-        bool isOverwriteSource)
+        bool isOverwriteSource,
+        bool isSubfolderOriginalName = false)
     {
         long requiredBytes = ExportPlanner.EstimateRequiredBytes(media, enabledSegments);
         if (!await CheckDiskSpaceAsync(requiredBytes, effectiveMode == ExportMode.Precise))
@@ -613,13 +647,19 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         {
             string sourceName = Path.GetFileNameWithoutExtension(media.Path);
             string sourceExt = Path.GetExtension(media.Path);
-            outputPath = ExportPlanner.BuildSingleVideoOutputPath(
-                OutputFolder,
-                FileNamePattern,
-                sourceName,
-                sourceExt,
-                enabledSegments,
-                effectiveMode);
+            outputPath = isSubfolderOriginalName
+                ? ExportPlanner.BuildOriginalNameOutputPath(
+                    OutputFolder,
+                    sourceName,
+                    sourceExt,
+                    effectiveMode)
+                : ExportPlanner.BuildSingleVideoOutputPath(
+                    OutputFolder,
+                    FileNamePattern,
+                    sourceName,
+                    sourceExt,
+                    enabledSegments,
+                    effectiveMode);
 
             if (File.Exists(outputPath))
             {

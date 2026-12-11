@@ -87,6 +87,29 @@
                                Classes="muted"
                                Margin="24,-2,0,0"
                                TextWrapping="Wrap" />
+
+                    <RadioButton Content="Sous-dossier du dossier source (nom d'origine conservé)"
+                                 GroupName="SettingsOutputFolder"
+                                 Margin="0,4,0,0"
+                                 IsChecked="{Binding IsSubfolderWithOriginalName, Mode=TwoWay}"
+                                 Focusable="False" />
+                    <Grid ColumnDefinitions="Auto,*"
+                          Margin="24,2,0,0"
+                          IsEnabled="{Binding IsSubfolderWithOriginalName}">
+                        <TextBlock Grid.Column="0"
+                                   Text="Nom du sous-dossier :"
+                                   Classes="muted"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,8,0" />
+                        <TextBox Grid.Column="1"
+                                 Text="{Binding OutputSubfolderName, Mode=TwoWay}"
+                                 Watermark="Export"
+                                 ToolTip.Tip="Sous-dossier créé dans le dossier de la vidéo source (le fichier exporté conserve son nom d'origine)." />
+                    </Grid>
+                    <TextBlock Text="Enregistre le fichier dans ce sous-dossier en gardant le nom d'origine (à utiliser avec « Exporter en une seule vidéo »)."
+                               Classes="muted"
+                               Margin="24,-2,0,0"
+                               TextWrapping="Wrap" />
                 </StackPanel>
             </Border>
 
@@ -97,7 +120,7 @@
                     BorderThickness="1"
                     CornerRadius="4"
                     Padding="10">
-                <StackPanel Spacing="5" IsEnabled="{Binding !IsOverwriteSource}">
+                <StackPanel Spacing="5" IsEnabled="{Binding IsFileNamePatternEditable}">
                     <TextBlock Text="FORMAT DU NOM DE FICHIER" Classes="section-title" />
 
                     <TextBox Text="{Binding FileNamePattern, Mode=TwoWay}"

@@ -6,14 +6,18 @@ public enum OutputFolderMode
 {
     SameAsSource,
     CustomFolder,
-    OverwriteSource
+    OverwriteSource,
+    SubfolderWithOriginalName
 }
 
 public sealed class AppSettings
 {
+    public const string DefaultSubfolderName = "Export";
+
     public ExportMode ExportMode { get; set; } = ExportMode.Fast;
     public OutputFolderMode OutputFolderMode { get; set; } = OutputFolderMode.SameAsSource;
     public string CustomOutputFolder { get; set; } = string.Empty;
+    public string OutputSubfolderName { get; set; } = DefaultSubfolderName;
     public string FileNamePattern { get; set; } = ExportPlanner.DefaultPattern;
     public bool ShowVolumeGauge { get; set; } = true;
     public int Crf { get; set; } = 18;

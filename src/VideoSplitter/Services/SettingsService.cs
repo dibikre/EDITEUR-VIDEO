@@ -118,6 +118,7 @@ public sealed class SettingsService : ISettingsService
             ? raw.OutputFolderMode
             : OutputFolderMode.SameAsSource;
         string customFolder = raw.CustomOutputFolder?.Trim() ?? string.Empty;
+        string subfolderName = ExportPlanner.SanitizeSubfolderName(raw.OutputSubfolderName);
         string fileNamePattern = string.IsNullOrWhiteSpace(raw.FileNamePattern)
             ? ExportPlanner.DefaultPattern
             : raw.FileNamePattern.Trim();
@@ -139,6 +140,7 @@ public sealed class SettingsService : ISettingsService
             ExportMode = mode,
             OutputFolderMode = folderMode,
             CustomOutputFolder = customFolder,
+            OutputSubfolderName = subfolderName,
             FileNamePattern = fileNamePattern,
             ShowVolumeGauge = raw.ShowVolumeGauge,
             Crf = crf,

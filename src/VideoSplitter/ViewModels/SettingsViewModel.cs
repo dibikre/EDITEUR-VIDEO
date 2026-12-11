@@ -40,6 +40,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(IsSameAsSourceFolder))]
     [NotifyPropertyChangedFor(nameof(IsCustomOutputFolder))]
     [NotifyPropertyChangedFor(nameof(IsOverwriteSource))]
+    [NotifyPropertyChangedFor(nameof(IsSubfolderWithOriginalName))]
+    [NotifyPropertyChangedFor(nameof(IsFileNamePatternEditable))]
     [NotifyPropertyChangedFor(nameof(CustomFolderDisplay))]
     [NotifyPropertyChangedFor(nameof(FileNamePreviewText))]
     [NotifyPropertyChangedFor(nameof(ExportSummaryText))]
@@ -49,6 +51,11 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     [NotifyPropertyChangedFor(nameof(CustomFolderDisplay))]
     [NotifyPropertyChangedFor(nameof(ExportSummaryText))]
     private string _customOutputFolder = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(FileNamePreviewText))]
+    [NotifyPropertyChangedFor(nameof(ExportSummaryText))]
+    private string _outputSubfolderName = AppSettings.DefaultSubfolderName;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(FileNamePreviewText))]
@@ -117,6 +124,22 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         }
     }
 
+    public bool IsSubfolderWithOriginalName
+    {
+        get => OutputFolderMode == OutputFolderMode.SubfolderWithOriginalName;
+        set
+        {
+            if (value)
+            {
+                OutputFolderMode = OutputFolderMode.SubfolderWithOriginalName;
+            }
+        }
+    }
+
+    public bool IsFileNamePatternEditable =>
+        OutputFolderMode is not OutputFolderMode.OverwriteSource
+            and not OutputFolderMode.SubfolderWithOriginalName;
+
     public string CustomFolderDisplay => string.IsNullOrWhiteSpace(CustomOutputFolder)
         ? "Aucun dossier sélectionné"
         : CustomOutputFolder;
@@ -129,6 +152,12 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
             if (OutputFolderMode == OutputFolderMode.OverwriteSource)
             {
                 return $"Remplacement de la source : {_sampleSourceName}{ext}";
+            }
+
+            if (OutputFolderMode == OutputFolderMode.SubfolderWithOriginalName)
+            {
+                string subfolder = ExportPlanner.SanitizeSubfolderName(OutputSubfolderName);
+                return $"Sous-dossier « {subfolder} » : {_sampleSourceName}{ext}";
             }
 
             var sampleSegment = new Segment(Guid.Empty, TimeSpan.Zero, TimeSpan.FromSeconds(10), true, "Segment 1");
@@ -146,6 +175,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
             {
                 OutputFolderMode.CustomFolder when !string.IsNullOrWhiteSpace(CustomOutputFolder) => CustomOutputFolder,
                 OutputFolderMode.OverwriteSource => "Écraser la vidéo source",
+                OutputFolderMode.SubfolderWithOriginalName =>
+                    $"Sous-dossier « {ExportPlanner.SanitizeSubfolderName(OutputSubfolderName)} » (nom d'origine)",
                 _ => "Même dossier que la source"
             };
             return $"{modeLabel} · Sortie : {folderLabel}";
@@ -167,6 +198,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         _exportMode = loaded.ExportMode;
         _outputFolderMode = loaded.OutputFolderMode;
         _customOutputFolder = loaded.CustomOutputFolder;
+        _outputSubfolderName = loaded.OutputSubfolderName;
         _fileNamePattern = loaded.FileNamePattern;
         _showVolumeGauge = loaded.ShowVolumeGauge;
         Crf = loaded.Crf;
@@ -202,6 +234,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     partial void OnOutputFolderModeChanged(OutputFolderMode value) => PersistImmediateIfReady();
 
     partial void OnCustomOutputFolderChanged(string value) => PersistImmediateIfReady();
+
+    partial void OnOutputSubfolderNameChanged(string value) => ScheduleSaveIfReady();
 
     partial void OnFileNamePatternChanged(string value) => ScheduleSaveIfReady();
 
@@ -343,6 +377,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
                 OnPropertyChanged(nameof(IsSameAsSourceFolder));
                 OnPropertyChanged(nameof(IsCustomOutputFolder));
                 OnPropertyChanged(nameof(IsOverwriteSource));
+                OnPropertyChanged(nameof(IsSubfolderWithOriginalName));
+                OnPropertyChanged(nameof(IsFileNamePatternEditable));
             }
         }
         finally
@@ -390,6 +426,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         ExportMode = ExportMode,
         OutputFolderMode = OutputFolderMode,
         CustomOutputFolder = CustomOutputFolder,
+        OutputSubfolderName = ExportPlanner.SanitizeSubfolderName(OutputSubfolderName),
         FileNamePattern = FileNamePattern,
         ShowVolumeGauge = ShowVolumeGauge,
         Crf = Crf,

@@ -40,7 +40,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Export.Crf = Settings.Crf;
         Export.SetInitialEncoder(Settings.SelectedEncoder);
         Export.FileNamePattern = Settings.FileNamePattern;
-        Export.ConfigureOutputLocation(Settings.OutputFolderMode, Settings.CustomOutputFolder);
+        Export.ConfigureOutputLocation(Settings.OutputFolderMode, Settings.CustomOutputFolder, Settings.OutputSubfolderName);
         Export.ConfigureOverwriteHooks(
             prepareOverwriteReleaseAsync: () => Player.ReleaseMediaForOverwriteAsync(),
             reloadAfterOverwriteAsync: async path =>
@@ -165,9 +165,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             Export.FileNamePattern = Settings.FileNamePattern;
         }
-        else if (e.PropertyName is nameof(SettingsViewModel.OutputFolderMode) or nameof(SettingsViewModel.CustomOutputFolder))
+        else if (e.PropertyName is nameof(SettingsViewModel.OutputFolderMode)
+            or nameof(SettingsViewModel.CustomOutputFolder)
+            or nameof(SettingsViewModel.OutputSubfolderName))
         {
-            Export.ConfigureOutputLocation(Settings.OutputFolderMode, Settings.CustomOutputFolder);
+            Export.ConfigureOutputLocation(Settings.OutputFolderMode, Settings.CustomOutputFolder, Settings.OutputSubfolderName);
         }
     }
 

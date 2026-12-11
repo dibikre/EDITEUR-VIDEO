@@ -104,6 +104,34 @@ public static class ExportPlanner
         return SanitizeComponent(rawName, fallback: $"{safeSource}_complet");
     }
 
+    public static string SanitizeSubfolderName(string? input, string fallback = AppSettings.DefaultSubfolderName)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+        {
+            return fallback;
+        }
+
+        string trimmed = input.Trim().Replace('/', '_').Replace('\\', '_');
+        if (trimmed is "." or "..")
+        {
+            return fallback;
+        }
+
+        return SanitizeComponent(trimmed, fallback);
+    }
+
+    public static string BuildOriginalNameOutputPath(
+        string outputFolder,
+        string sourceName,
+        string sourceExtension,
+        ExportMode mode)
+    {
+        string ext = ResolveOutputExtension(sourceExtension, mode);
+        string safeStem = SanitizeComponent(sourceName, fallback: "video");
+        string fittedStem = FitStemWithSuffix(outputFolder, safeStem, string.Empty, ext);
+        return Path.Combine(outputFolder, fittedStem + ext);
+    }
+
     public static string BuildSingleVideoOutputPath(
         string outputFolder,
         string pattern,
