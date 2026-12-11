@@ -116,6 +116,9 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         _rangeThumbnailService = rangeThumbnailService;
         _logger = logger;
 
+        _mediaPlayer.EnableMouseInput = false;
+        _mediaPlayer.EnableKeyInput = false;
+
         AttachMediaPlayerEvents();
     }
 

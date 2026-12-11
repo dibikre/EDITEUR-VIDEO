@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -196,6 +197,7 @@ public partial class MainWindow : Window
             _logger.Info("MediaPlayer LibVLC associe a VideoView (Avalonia).");
         }
 
+        DisableNativeVideoHitTest();
         ApplyResponsiveLayout(_viewModel.Player.IsPortraitVideo);
     }
 
@@ -319,7 +321,68 @@ public partial class MainWindow : Window
         {
             ApplyResponsiveLayout(_viewModel.Player.IsPortraitVideo);
         }
+        else if (e.PropertyName == nameof(PlayerViewModel.IsMediaLoaded) && _viewModel.Player.IsMediaLoaded)
+        {
+            Dispatcher.UIThread.Post(DisableNativeVideoHitTest, DispatcherPriority.Loaded);
+        }
     }
+
+    private void OnVideoHostPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!_viewModel.Player.IsMediaLoaded)
+        {
+            return;
+        }
+
+        if (!e.GetCurrentPoint(VideoHostBorder).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        _viewModel.Player.PlayPauseCommand.Execute(null);
+        e.Handled = true;
+    }
+
+    private void DisableNativeVideoHitTest()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        IntPtr mainHwnd = this.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (mainHwnd == IntPtr.Zero)
+        {
+            return;
+        }
+
+        EnumChildWindows(
+            mainHwnd,
+            (childHwnd, _) =>
+            {
+                if (IsWindowEnabled(childHwnd))
+                {
+                    EnableWindow(childHwnd, false);
+                }
+
+                return true;
+            },
+            IntPtr.Zero);
+    }
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumChildWindows(IntPtr hwndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowEnabled(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnableWindow(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool bEnable);
 
     private void ApplyResponsiveLayout(bool isPortrait)
     {

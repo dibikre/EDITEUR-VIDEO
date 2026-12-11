@@ -830,17 +830,23 @@ export function App() {
       )}
 
       {/* 2. Video Player Zone */}
-      <div className="relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden border-b border-[#242832] bg-[#090A0C]">
+      <div
+        onClick={() => {
+          if (streamUrl) togglePlayPause();
+        }}
+        className={`relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden border-b border-[#242832] bg-[#090A0C] ${
+          streamUrl ? 'cursor-pointer' : ''
+        }`}
+      >
         {streamUrl ? (
           <video
             ref={videoRef}
             src={streamUrl}
-            onClick={togglePlayPause}
             onPlay={() => setIsPlaying(true)}
             onPause={() => setIsPlaying(false)}
             onEnded={() => setIsPlaying(false)}
             onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-            className="max-h-[48vh] w-full cursor-pointer object-contain"
+            className="max-h-[48vh] w-full object-contain"
           />
         ) : (
           <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">

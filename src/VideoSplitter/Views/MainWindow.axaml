@@ -115,6 +115,7 @@
                     Background="{StaticResource VideoBackgroundBrush}"
                     BorderBrush="{StaticResource BorderSubtleBrush}"
                     BorderThickness="0,0,0,1"
+                    PointerPressed="OnVideoHostPointerPressed"
                     DragDrop.AllowDrop="True">
                 <Panel>
                     <TextBlock Text="Déposez une vidéo ici ou cliquez sur Ouvrir"
