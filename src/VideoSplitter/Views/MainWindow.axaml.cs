@@ -135,6 +135,9 @@ public partial class MainWindow : Window
             externalPlaybackPrompt: message =>
                 ShowDialogMessageAsync("VideoSplitter — Lecture externe", message, isConfirmation: true),
             pauseInternalPlayerAction: () => _viewModel.Player.PauseIfPlaying());
+
+        _viewModel.Export.ConfigureDeleteSourcePrompt(message =>
+            ShowDialogMessageAsync("VideoSplitter — Supprimer la source", message, isConfirmation: true));
     }
 
     private async void OnOpenSettingsClick(object? sender, RoutedEventArgs e)

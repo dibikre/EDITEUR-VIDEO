@@ -62,6 +62,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
     private Func<IReadOnlyList<string>, Task<ConflictPolicy?>>? _conflictPrompt;
     private Func<string, Task<bool>>? _confirmContinuePrompt;
     private Func<string, Task<bool>>? _externalPlaybackPrompt;
+    private Func<string, Task<bool>>? _deleteSourcePrompt;
     private Action? _pauseInternalPlayerAction;
     private Func<string, Task>? _errorPrompt;
     private Func<string, Task>? _copyTextAction;
@@ -251,6 +252,11 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
     {
         _externalPlaybackPrompt = externalPlaybackPrompt;
         _pauseInternalPlayerAction = pauseInternalPlayerAction;
+    }
+
+    public void ConfigureDeleteSourcePrompt(Func<string, Task<bool>> deleteSourcePrompt)
+    {
+        _deleteSourcePrompt = deleteSourcePrompt;
     }
 
     public void SetInitialEncoder(EncoderSelection encoder)
@@ -687,7 +693,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
             AllowCpuFallback: allowCpuFallback,
             IsSkipped: isSkipped);
 
-        Task runTask = ExecuteSingleVideoExportAsync(job, overwriteSourcePath, overwriteFinalPath);
+        Task runTask = ExecuteSingleVideoExportAsync(job, overwriteSourcePath, overwriteFinalPath, isSubfolderOriginalName);
         _activeExportTask = runTask;
         await runTask;
     }
@@ -721,7 +727,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
     private async Task ExecuteSingleVideoExportAsync(
         SingleVideoExportJob job,
         string? overwriteSourcePath = null,
-        string? overwriteFinalPath = null)
+        string? overwriteFinalPath = null,
+        bool isSubfolderOriginalName = false)
     {
         bool isOverwrite = !string.IsNullOrEmpty(overwriteSourcePath) && !string.IsNullOrEmpty(overwriteFinalPath);
         string displayFileName = Path.GetFileName(isOverwrite ? overwriteFinalPath! : job.OutputPath);
@@ -793,6 +800,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
 
         string? reloadPathAfterFinally = null;
         string? replaceErrorMessage = null;
+        bool exportSucceeded = false;
 
         try
         {
@@ -840,6 +848,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
                 ApplyResultToItem(item, result);
                 if (result.Outcome == ExportOutcome.Success)
                 {
+                    exportSucceeded = true;
                     GlobalProgress = 1.0;
                     if (!string.IsNullOrEmpty(result.FinalPath))
                     {
@@ -910,7 +919,100 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
             && replaceErrorMessage is null
             && _lastExportedFiles.FirstOrDefault(File.Exists) is { } exportedVideoPath)
         {
-            await PromptExternalPlaybackIfRequestedAsync(exportedVideoPath, 1);
+            if (isSubfolderOriginalName
+                && exportSucceeded
+                && !string.Equals(exportedVideoPath, job.Media.Path, StringComparison.OrdinalIgnoreCase)
+                && File.Exists(job.Media.Path))
+            {
+                await PromptAndDeleteSourceVideoIfRequestedAsync(job.Media.Path, exportedVideoPath);
+            }
+
+            if (!_disposed && File.Exists(exportedVideoPath))
+            {
+                await PromptExternalPlaybackIfRequestedAsync(exportedVideoPath, 1);
+            }
+        }
+    }
+
+    private async Task PromptAndDeleteSourceVideoIfRequestedAsync(string sourcePath, string exportedVideoPath)
+    {
+        Func<string, Task<bool>>? prompt = _deleteSourcePrompt ?? _confirmContinuePrompt;
+        if (_disposed || prompt is null || !File.Exists(sourcePath))
+        {
+            return;
+        }
+
+        string subfolderName = Path.GetFileName(Path.GetDirectoryName(exportedVideoPath) ?? string.Empty);
+        string message =
+            $"L'export dans le sous-dossier « {subfolderName} » est terminé :\n{exportedVideoPath}\n\nVoulez-vous supprimer définitivement la vidéo source d'origine ?\n{sourcePath}";
+
+        bool deleteSource = await prompt.Invoke(message);
+        if (!deleteSource || _disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            if (_prepareOverwriteReleaseAsync is not null)
+            {
+                await _prepareOverwriteReleaseAsync.Invoke();
+            }
+
+            await DeleteSourceFileWithRetriesAsync(sourcePath);
+
+            Summary = string.IsNullOrWhiteSpace(Summary)
+                ? "Vidéo source supprimée"
+                : $"{Summary} · Source supprimée";
+            _logger.Info($"Vidéo source supprimée après export dans le sous-dossier : {sourcePath}");
+
+            if (_reloadAfterOverwriteAsync is not null && !_disposed && File.Exists(exportedVideoPath))
+            {
+                await _reloadAfterOverwriteAsync.Invoke(exportedVideoPath);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.Error($"Impossible de supprimer la vidéo source '{sourcePath}'", ex);
+
+            if (_reloadAfterOverwriteAsync is not null && !_disposed && File.Exists(sourcePath))
+            {
+                await _reloadAfterOverwriteAsync.Invoke(sourcePath);
+            }
+
+            if (_errorPrompt is not null && !_disposed)
+            {
+                await _errorPrompt.Invoke(
+                    $"Impossible de supprimer la vidéo source car le fichier est verrouillé par une autre application ou protégé :\n{sourcePath}\n\nDétail : {ex.Message}");
+            }
+        }
+    }
+
+    private static async Task DeleteSourceFileWithRetriesAsync(string sourcePath)
+    {
+        const int maxAttempts = 10;
+        const int retryDelayMs = 150;
+
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            if (!File.Exists(sourcePath))
+            {
+                return;
+            }
+
+            try
+            {
+                File.Delete(sourcePath);
+                return;
+            }
+            catch (IOException) when (attempt < maxAttempts - 1)
+            {
+                await Task.Delay(retryDelayMs);
+            }
+            catch (UnauthorizedAccessException) when (attempt < maxAttempts - 1)
+            {
+                await Task.Delay(retryDelayMs);
+            }
         }
     }
 
