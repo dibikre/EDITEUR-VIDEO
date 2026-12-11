@@ -92,6 +92,44 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return true;
     }
 
+    public async Task<string?> UnloadCurrentVideoAsync(bool deleteSourceFile)
+    {
+        if (!await ConfirmAndAbortExportBeforeOpenAsync())
+        {
+            return null;
+        }
+
+        string? currentPath = Player.MediaInfo?.Path;
+
+        await Player.ReleaseMediaForOverwriteAsync();
+
+        Edit.Reset();
+        Timeline.ResetForNewMedia();
+        Export.Reset();
+        Title = "VideoSplitter";
+        Settings.UpdateMediaSample(null);
+
+        if (deleteSourceFile && !string.IsNullOrWhiteSpace(currentPath) && File.Exists(currentPath))
+        {
+            try
+            {
+                await ExportViewModel.DeleteSourceFileWithRetriesAsync(currentPath);
+                _logger.Info($"Video source supprimee et zone videe : {currentPath}");
+            }
+            catch (Exception ex)
+            {
+                _logger.Error($"Impossible de supprimer la video source '{currentPath}'", ex);
+                return $"La zone vidéo a été vidée, mais le fichier source n'a pas pu être supprimé (verrouillé ou protégé) :\n{currentPath}\n\nDétail : {ex.Message}";
+            }
+        }
+        else
+        {
+            _logger.Info("Video retiree et zone videe.");
+        }
+
+        return null;
+    }
+
     private void OnPlayerPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(PlayerViewModel.MediaInfo))

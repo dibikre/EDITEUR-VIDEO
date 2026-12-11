@@ -149,6 +149,28 @@ public sealed partial class EditViewModel : ObservableObject, IDisposable
         }
     }
 
+    public void Reset()
+    {
+        CancelKeyframeAnalysis();
+
+        _currentMedia = null;
+        _nextSegmentNumber = 2;
+        _history.Clear();
+
+        HasMedia = false;
+        PendingSegmentStart = null;
+        Keyframes = Array.Empty<double>();
+        KeyframeStatus = string.Empty;
+        ClearTransientStatus();
+
+        Segments = Array.Empty<Segment>();
+        SelectedMarkerIndex = null;
+        SelectedSegmentId = null;
+
+        SyncSegmentRows();
+        UpdateCountersAndCommandStates();
+    }
+
     public void SelectSegment(Guid? segmentId)
     {
         SelectedSegmentId = segmentId;

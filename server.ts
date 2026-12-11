@@ -42,6 +42,7 @@ interface VideoSession {
   mediaInfo: MediaInfo;
   spriteDir: string;
   spriteStatus: SpriteStatus;
+  spriteProcess?: ChildProcess;
 }
 
 interface ExportSegmentInput {
@@ -250,6 +251,7 @@ function startSpriteGeneration(session: VideoSession): void {
   );
 
   const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  session.spriteProcess = child;
 
   const scanSheets = () => {
     try {
@@ -594,6 +596,23 @@ async function startServer(): Promise<void> {
     }
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.sendFile(fullPath);
+  });
+
+  app.delete('/api/videos/:id', (req: Request, res: Response) => {
+    const id = String(req.params.id);
+    const session = sessions.get(id);
+    if (!session) {
+      res.status(404).json({ ok: false });
+      return;
+    }
+
+    sessions.delete(id);
+    if (session.spriteProcess && !session.spriteProcess.killed) {
+      session.spriteProcess.kill('SIGKILL');
+    }
+    fs.rmSync(session.filePath, { force: true });
+    fs.rmSync(session.spriteDir, { recursive: true, force: true });
+    res.json({ ok: true });
   });
 
   app.post('/api/export', (req: Request, res: Response) => {

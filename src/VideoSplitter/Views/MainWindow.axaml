@@ -70,6 +70,13 @@
                             Focusable="False"
                             ToolTip.Tip="Ouvrir la vidéo dans le lecteur par défaut de Windows"
                             Margin="0,0,8,0" />
+                    <Button x:Name="UnloadOrDeleteVideoButton"
+                            Content="Vider / Supprimer"
+                            Click="OnUnloadOrDeleteVideoClick"
+                            IsVisible="{Binding Player.IsMediaLoaded}"
+                            Focusable="False"
+                            ToolTip.Tip="Retirer la vidéo de la zone de lecture ou la supprimer du disque"
+                            Margin="0,0,8,0" />
                 </StackPanel>
 
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">

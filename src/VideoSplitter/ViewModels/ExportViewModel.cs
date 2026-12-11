@@ -296,6 +296,20 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         NotifySegmentsChanged();
     }
 
+    public void Reset()
+    {
+        _currentMedia = null;
+        OutputFolder = string.Empty;
+        HasExportErrors = false;
+        Summary = string.Empty;
+        EstimatedRemaining = string.Empty;
+        GlobalProgress = 0.0;
+        Items.Clear();
+        _lastExportedFiles.Clear();
+        NotifySegmentsChanged();
+        OpenOutputFolderCommand.NotifyCanExecuteChanged();
+    }
+
     private string ResolveTargetOutputFolder(MediaInfo? media)
     {
         if (_outputFolderMode == OutputFolderMode.CustomFolder && !string.IsNullOrWhiteSpace(_customOutputFolder))
@@ -988,7 +1002,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         }
     }
 
-    private static async Task DeleteSourceFileWithRetriesAsync(string sourcePath)
+    internal static async Task DeleteSourceFileWithRetriesAsync(string sourcePath)
     {
         const int maxAttempts = 10;
         const int retryDelayMs = 150;

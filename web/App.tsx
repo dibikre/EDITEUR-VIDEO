@@ -233,6 +233,43 @@ export function App() {
     setSelectedSegmentId(initialSegment.id);
   };
 
+  const handleClearVideo = async () => {
+    const vid = videoRef.current;
+    if (vid) {
+      vid.pause();
+      vid.removeAttribute('src');
+      vid.load();
+    }
+
+    if (isExporting && exportJobId) {
+      try {
+        await fetch(`/api/export/${exportJobId}/cancel`, { method: 'POST' });
+      } catch {
+        // Ignore cancellation network error
+      }
+    }
+
+    if (media) {
+      void fetch(`/api/videos/${media.id}`, { method: 'DELETE' }).catch(() => {});
+    }
+
+    setMedia(null);
+    setStreamUrl(null);
+    setSpriteStatus(null);
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setZoom(1);
+    setExportJobId(null);
+    setExportStatus(null);
+    setIsExporting(false);
+    setErrorMessage(null);
+    setStatusNotice(null);
+    historyRef.current = { past: [], future: [] };
+    syncHistoryFlags();
+    setSegments([]);
+    setSelectedSegmentId(null);
+  };
+
   const handleUploadFile = async (file: File) => {
     setIsLoadingMedia(true);
     setErrorMessage(null);
@@ -728,6 +765,18 @@ export function App() {
             <Download className="h-3.5 w-3.5" />
             Exporter
           </button>
+
+          {media && (
+            <button
+              type="button"
+              onClick={() => void handleClearVideo()}
+              title="Supprimer la vidéo chargée et vider la zone vidéo"
+              className="inline-flex items-center gap-1.5 rounded border border-red-900/60 bg-red-950/30 px-2.5 py-1.5 text-xs font-medium text-red-200 hover:bg-red-950/60"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Vider / Supprimer
+            </button>
+          )}
 
           <div className="mx-1.5 h-5 w-px bg-[#2E3440]" />
 

@@ -154,6 +154,29 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnUnloadOrDeleteVideoClick(object? sender, RoutedEventArgs e)
+    {
+        if (_viewModel.Player.MediaInfo is not { } media)
+        {
+            return;
+        }
+
+        var dialog = new CloseOrDeleteVideoDialog(media.Path);
+        CloseOrDeleteChoice choice = await dialog.ShowDialog<CloseOrDeleteChoice>(this);
+        if (choice == CloseOrDeleteChoice.Cancel)
+        {
+            return;
+        }
+
+        string? error = await _viewModel.UnloadCurrentVideoAsync(
+            deleteSourceFile: choice == CloseOrDeleteChoice.DeleteFileAndUnload);
+
+        if (!string.IsNullOrEmpty(error))
+        {
+            await ShowDialogMessageAsync("VideoSplitter — Suppression impossible", error, isConfirmation: false);
+        }
+    }
+
     private Task<bool> ShowDialogMessageAsync(string title, string message, bool isConfirmation)
     {
         var dialog = new MessageDialog(title, message, isConfirmation);
