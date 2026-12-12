@@ -142,22 +142,33 @@ public sealed class ExportService : IExportService
     {
         var stopwatch = Stopwatch.StartNew();
         string partPath = ExportPlanner.GetTemporaryPartPath(job.OutputPath);
-        string tempDir = Path.Combine(Path.GetTempPath(), "VideoSplitter", $"compile_{Guid.NewGuid():N}");
-        await DeletePartFileWithRetriesAsync(partPath).ConfigureAwait(false);
-
+        string filterScript = FfmpegArgsBuilder.BuildCompilationFilterScript(job.Clips, out bool hasAudio);
+        bool useFilterFile = !FfmpegArgsBuilder.CanPassFilterComplexInline(filterScript, job.Clips.Select(c => c.Media.Path));
+        string? tempDir = useFilterFile
+            ? Path.Combine(Path.GetTempPath(), "VideoSplitter", $"compile_{Guid.NewGuid():N}")
+            : null;
         string commandLineText = string.Empty;
+        await DeletePartFileWithRetriesAsync(partPath).ConfigureAwait(false);
 
         try
         {
-            Directory.CreateDirectory(tempDir);
-
-            string filterScriptPath = Path.Combine(tempDir, "filter_compile.txt");
-            string filterScript = FfmpegArgsBuilder.BuildCompilationFilterScript(job.Clips, out bool hasAudio);
-            var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-            await File.WriteAllTextAsync(filterScriptPath, filterScript, utf8NoBom, ct).ConfigureAwait(false);
+            string filterArgument = filterScript;
+            if (useFilterFile && tempDir is not null)
+            {
+                Directory.CreateDirectory(tempDir);
+                string filterScriptPath = Path.Combine(tempDir, "filter_compile.txt");
+                var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+                await File.WriteAllTextAsync(filterScriptPath, filterScript, utf8NoBom, ct).ConfigureAwait(false);
+                filterArgument = filterScriptPath;
+            }
 
             CompilationExportJob effectiveJob = job with { Encoder = encoderToUse };
-            List<string> args = FfmpegArgsBuilder.BuildCompilationArgs(effectiveJob, filterScriptPath, hasAudio, partPath);
+            List<string> args = FfmpegArgsBuilder.BuildCompilationArgs(
+                effectiveJob,
+                filterArgument,
+                useFilterFile,
+                hasAudio,
+                partPath);
             commandLineText = FormatCommandLine(args);
 
             _logger.Info($"Démarrage compilation ({job.Clips.Count} plan(s), Encodeur={encoderToUse}) : ffmpeg {commandLineText}");
@@ -169,61 +180,37 @@ public sealed class ExportService : IExportService
             }
             totalDurationUs = Math.Max(1.0, totalDurationUs);
 
-            var stderrLines = new Queue<string>(MaxStderrLines + 1);
-            double lastReportedFraction = -1.0;
-            long lastReportTick = Environment.TickCount64;
-            int exitCode = -1;
+            (int exitCode, string stderrTail) = await ExecuteCompilationProcessAsync(
+                args,
+                job.JobId,
+                encoderToUse,
+                totalDurationUs,
+                stopwatch,
+                progress,
+                ct).ConfigureAwait(false);
 
-            Command command = Cli.Wrap(_ffmpegPath)
-                .WithArguments(args)
-                .WithValidation(CommandResultValidation.None);
-
-            await foreach (CommandEvent cmdEvent in command.ListenAsync(
-                Encoding.UTF8,
-                Encoding.UTF8,
-                ct,
-                CancellationToken.None).ConfigureAwait(false))
+            if (exitCode != 0
+                && useFilterFile
+                && stderrTail.Contains("Unrecognized option '/filter_complex'", StringComparison.OrdinalIgnoreCase))
             {
-                switch (cmdEvent)
+                int flagIndex = args.IndexOf("-/filter_complex");
+                if (flagIndex >= 0)
                 {
-                    case StartedCommandEvent started:
-                        if (encoderToUse == EncoderKind.Cpu)
-                        {
-                            TrySetBelowNormalPriority(started.ProcessId);
-                        }
-                        break;
-
-                    case StandardOutputCommandEvent stdOut:
-                        HandleProgressLine(
-                            stdOut.Text,
-                            job.JobId,
-                            totalDurationUs,
-                            stopwatch,
-                            progress,
-                            ref lastReportedFraction,
-                            ref lastReportTick);
-                        break;
-
-                    case StandardErrorCommandEvent stdErr:
-                        if (!string.IsNullOrWhiteSpace(stdErr.Text))
-                        {
-                            if (stderrLines.Count >= MaxStderrLines)
-                            {
-                                stderrLines.Dequeue();
-                            }
-
-                            stderrLines.Enqueue(stdErr.Text);
-                        }
-                        break;
-
-                    case ExitedCommandEvent exited:
-                        exitCode = exited.ExitCode;
-                        break;
+                    args[flagIndex] = "-filter_complex_script";
+                    commandLineText = FormatCommandLine(args);
+                    await DeletePartFileWithRetriesAsync(partPath).ConfigureAwait(false);
+                    (exitCode, stderrTail) = await ExecuteCompilationProcessAsync(
+                        args,
+                        job.JobId,
+                        encoderToUse,
+                        totalDurationUs,
+                        stopwatch,
+                        progress,
+                        ct).ConfigureAwait(false);
                 }
             }
 
             stopwatch.Stop();
-            string stderrTail = string.Join(Environment.NewLine, stderrLines);
 
             if (exitCode == 0 && TryGetNonEmptyFileLength(partPath, out long partSize))
             {
@@ -295,18 +282,86 @@ public sealed class ExportService : IExportService
         }
         finally
         {
-            try
+            if (tempDir is not null)
             {
-                if (Directory.Exists(tempDir))
+                try
                 {
-                    Directory.Delete(tempDir, recursive: true);
+                    if (Directory.Exists(tempDir))
+                    {
+                        Directory.Delete(tempDir, recursive: true);
+                    }
+                }
+                catch
+                {
+                    // Ignorer si un fichier temporaire reste brièvement verrouillé.
                 }
             }
-            catch
+        }
+    }
+
+    private async Task<(int ExitCode, string StderrTail)> ExecuteCompilationProcessAsync(
+        List<string> args,
+        Guid jobId,
+        EncoderKind encoderToUse,
+        double totalDurationUs,
+        Stopwatch stopwatch,
+        IProgress<ExportProgress> progress,
+        CancellationToken ct)
+    {
+        var stderrLines = new Queue<string>(MaxStderrLines + 1);
+        double lastReportedFraction = -1.0;
+        long lastReportTick = Environment.TickCount64;
+        int exitCode = -1;
+
+        Command command = Cli.Wrap(_ffmpegPath)
+            .WithArguments(args)
+            .WithValidation(CommandResultValidation.None);
+
+        await foreach (CommandEvent cmdEvent in command.ListenAsync(
+            Encoding.UTF8,
+            Encoding.UTF8,
+            ct,
+            CancellationToken.None).ConfigureAwait(false))
+        {
+            switch (cmdEvent)
             {
-                // Ignorer si un fichier temporaire reste brièvement verrouillé.
+                case StartedCommandEvent started:
+                    if (encoderToUse == EncoderKind.Cpu)
+                    {
+                        TrySetBelowNormalPriority(started.ProcessId);
+                    }
+                    break;
+
+                case StandardOutputCommandEvent stdOut:
+                    HandleProgressLine(
+                        stdOut.Text,
+                        jobId,
+                        totalDurationUs,
+                        stopwatch,
+                        progress,
+                        ref lastReportedFraction,
+                        ref lastReportTick);
+                    break;
+
+                case StandardErrorCommandEvent stdErr:
+                    if (!string.IsNullOrWhiteSpace(stdErr.Text))
+                    {
+                        if (stderrLines.Count >= MaxStderrLines)
+                        {
+                            stderrLines.Dequeue();
+                        }
+
+                        stderrLines.Enqueue(stdErr.Text);
+                    }
+                    break;
+
+                case ExitedCommandEvent exited:
+                    exitCode = exited.ExitCode;
+                    break;
             }
         }
+
+        return (exitCode, string.Join(Environment.NewLine, stderrLines));
     }
 
     private async Task<ExportResult> RunAttemptAsync(
@@ -598,7 +653,42 @@ public sealed class ExportService : IExportService
             return "Ce format ne permet pas la copie directe de ce segment. Utilisez le mode Précis.";
         }
 
-        return $"Échec de l'export (code {exitCode})";
+        string? detailLine = ExtractFirstRelevantErrorLine(stderr);
+        return string.IsNullOrWhiteSpace(detailLine)
+            ? $"Échec de l'export (code {exitCode})"
+            : $"Échec FFmpeg (code {exitCode}) : {detailLine}";
+    }
+
+    private static string? ExtractFirstRelevantErrorLine(string stderr)
+    {
+        if (string.IsNullOrWhiteSpace(stderr))
+        {
+            return null;
+        }
+
+        string[] lines = stderr.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (int i = lines.Length - 1; i >= 0; i--)
+        {
+            string line = lines[i];
+            if (line.Contains("Unrecognized option", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("Option not found", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("No such filter", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("Error initializing", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("Invalid argument", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("Conversion failed", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("does not contain any stream", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("Stream specifier", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("Error opening", StringComparison.OrdinalIgnoreCase)
+                || line.Contains("No such file", StringComparison.OrdinalIgnoreCase))
+            {
+                return line.Length > 140 ? line[..140] + "…" : line;
+            }
+        }
+
+        string last = lines.Length > 0 ? lines[^1] : string.Empty;
+        return string.IsNullOrWhiteSpace(last)
+            ? null
+            : (last.Length > 140 ? last[..140] + "…" : last);
     }
 
     private static string FormatCommandLine(IReadOnlyList<string> args)

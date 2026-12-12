@@ -328,19 +328,32 @@ internal sealed class SingleVideoExportRunner
     {
         var stopwatch = Stopwatch.StartNew();
         string partPath = ExportPlanner.GetTemporaryPartPath(job.OutputPath);
-        string tempDir = Path.Combine(Path.GetTempPath(), "VideoSplitter", $"merge_precise_{Guid.NewGuid():N}");
+        string filterScript = FfmpegArgsBuilder.BuildPreciseConcatFilterScript(job.Segments.Count, job.Media.HasAudio);
+        bool useFilterFile = !FfmpegArgsBuilder.CanPassFilterComplexInline(
+            filterScript,
+            Enumerable.Repeat(job.Media.Path, job.Segments.Count));
+        string? tempDir = useFilterFile
+            ? Path.Combine(Path.GetTempPath(), "VideoSplitter", $"merge_precise_{Guid.NewGuid():N}")
+            : null;
         await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
 
         try
         {
-            Directory.CreateDirectory(tempDir);
-
-            string filterScriptPath = Path.Combine(tempDir, "filter_concat.txt");
-            string filterScript = FfmpegArgsBuilder.BuildPreciseConcatFilterScript(job.Segments.Count, job.Media.HasAudio);
-            await File.WriteAllTextAsync(filterScriptPath, filterScript, Utf8NoBom, ct).ConfigureAwait(false);
+            string filterArgument = filterScript;
+            if (useFilterFile && tempDir is not null)
+            {
+                Directory.CreateDirectory(tempDir);
+                string filterScriptPath = Path.Combine(tempDir, "filter_concat.txt");
+                await File.WriteAllTextAsync(filterScriptPath, filterScript, Utf8NoBom, ct).ConfigureAwait(false);
+                filterArgument = filterScriptPath;
+            }
 
             SingleVideoExportJob effectiveJob = job with { Encoder = encoderToUse };
-            List<string> args = FfmpegArgsBuilder.BuildPreciseConcatArgs(effectiveJob, filterScriptPath, partPath);
+            List<string> args = FfmpegArgsBuilder.BuildPreciseConcatArgs(
+                effectiveJob,
+                filterArgument,
+                useFilterFile,
+                partPath);
             _logger.Info($"Démarrage fusion précise ({job.Segments.Count} segments, Encodeur={encoderToUse}) : ffmpeg {FormatCommandLine(args)}");
 
             double totalUs = 0.0;
@@ -358,6 +371,26 @@ internal sealed class SingleVideoExportRunner
                 stopwatch,
                 progress,
                 ct).ConfigureAwait(false);
+
+            if (exitCode != 0
+                && useFilterFile
+                && stderrTail.Contains("Unrecognized option '/filter_complex'", StringComparison.OrdinalIgnoreCase))
+            {
+                int flagIndex = args.IndexOf("-/filter_complex");
+                if (flagIndex >= 0)
+                {
+                    args[flagIndex] = "-filter_complex_script";
+                    await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
+                    (exitCode, stderrTail) = await RunFfmpegWithProgressAsync(
+                        args,
+                        job.JobId,
+                        totalUs,
+                        belowNormalPriority: encoderToUse == EncoderKind.Cpu,
+                        stopwatch,
+                        progress,
+                        ct).ConfigureAwait(false);
+                }
+            }
 
             if (exitCode == 0 && ExportService.TryGetNonEmptyFileLength(partPath, out long partSize))
             {
@@ -389,7 +422,10 @@ internal sealed class SingleVideoExportRunner
         }
         finally
         {
-            TryDeleteDirectoryRecursive(tempDir);
+            if (tempDir is not null)
+            {
+                TryDeleteDirectoryRecursive(tempDir);
+            }
         }
     }
 

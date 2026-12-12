@@ -866,6 +866,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
 
         bool compilationSucceeded = false;
         string? compiledFinalPath = null;
+        string? compilationFailurePrompt = null;
 
         try
         {
@@ -897,7 +898,11 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
             else
             {
                 HasExportErrors = true;
-                Summary = "Échec de la compilation";
+                string errSummary = string.IsNullOrWhiteSpace(result.ErrorMessage)
+                    ? "Erreur lors de la compilation."
+                    : result.ErrorMessage;
+                Summary = $"Échec de la compilation : {errSummary}";
+                compilationFailurePrompt = errSummary;
             }
 
             _logger.Info($"Compilation terminée : {Summary}");
@@ -931,6 +936,12 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
             _exportCts?.Dispose();
             _exportCts = null;
             OpenOutputFolderCommand.NotifyCanExecuteChanged();
+        }
+
+        if (!_disposed && compilationFailurePrompt is not null && _errorPrompt is not null)
+        {
+            await _errorPrompt.Invoke($"La compilation a échoué.\n\n{compilationFailurePrompt}");
+            return;
         }
 
         if (!_disposed && compilationSucceeded && !string.IsNullOrEmpty(compiledFinalPath) && File.Exists(compiledFinalPath))

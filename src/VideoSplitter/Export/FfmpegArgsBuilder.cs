@@ -219,7 +219,8 @@ public static class FfmpegArgsBuilder
 
     public static List<string> BuildPreciseConcatArgs(
         SingleVideoExportJob job,
-        string filterScriptPath,
+        string filterArgument,
+        bool useFilterScriptFile,
         string temporaryOutputPath)
     {
         var args = new List<string>(job.Segments.Count * 6 + 28)
@@ -240,8 +241,8 @@ public static class FfmpegArgsBuilder
             args.Add(job.Media.Path);
         }
 
-        args.Add("-filter_complex_script");
-        args.Add(filterScriptPath);
+        args.Add(useFilterScriptFile ? "-/filter_complex" : "-filter_complex");
+        args.Add(filterArgument);
         args.Add("-map");
         args.Add("[v]");
 
@@ -279,6 +280,26 @@ public static class FfmpegArgsBuilder
         args.Add(temporaryOutputPath);
 
         return args;
+    }
+
+    public static bool CanPassFilterComplexInline(string filterScript, IEnumerable<string> inputPaths)
+    {
+        if (filterScript.Length > 12000)
+        {
+            return false;
+        }
+
+        int totalChars = filterScript.Length + 512;
+        foreach (string path in inputPaths)
+        {
+            totalChars += path.Length + 40;
+            if (totalChars > 24000)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public static string BuildCompilationFilterScript(
@@ -335,14 +356,14 @@ public static class FfmpegArgsBuilder
         if (clips.Count == 1)
         {
             sb.Append("[0:v:0]scale=").Append(targetW).Append(':').Append(targetH)
-              .Append(":force_original_aspect_ratio=decrease,pad=").Append(targetW).Append(':').Append(targetH)
+              .Append(":force_original_aspect_ratio=decrease:force_divisible_by=2,pad=").Append(targetW).Append(':').Append(targetH)
               .Append(":(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=").Append(fpsText)
               .Append(",format=yuv420p,setpts=PTS-STARTPTS[v]");
 
             if (anyAudio)
             {
                 sb.Append(';');
-                sb.Append("[0:a:0]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a]");
+                sb.Append("[0:a:0]aformat=f=fltp:r=44100:cl=stereo,asetpts=PTS-STARTPTS[a]");
             }
 
             return sb.ToString();
@@ -351,8 +372,12 @@ public static class FfmpegArgsBuilder
         for (int i = 0; i < clips.Count; i++)
         {
             CompilationClip clip = clips[i];
+            TimeSpan clipDur = clip.Duration > TimeSpan.FromMilliseconds(50)
+                ? clip.Duration
+                : TimeSpan.FromMilliseconds(50);
+
             sb.Append('[').Append(i).Append(":v:0]scale=").Append(targetW).Append(':').Append(targetH)
-              .Append(":force_original_aspect_ratio=decrease,pad=").Append(targetW).Append(':').Append(targetH)
+              .Append(":force_original_aspect_ratio=decrease:force_divisible_by=2,pad=").Append(targetW).Append(':').Append(targetH)
               .Append(":(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=").Append(fpsText)
               .Append(",format=yuv420p,setpts=PTS-STARTPTS[v").Append(i).Append("];");
 
@@ -361,14 +386,13 @@ public static class FfmpegArgsBuilder
                 if (clip.Media.HasAudio)
                 {
                     sb.Append('[').Append(i)
-                      .Append(":a:0]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a")
+                      .Append(":a:0]aformat=f=fltp:r=44100:cl=stereo,asetpts=PTS-STARTPTS[a")
                       .Append(i).Append("];");
                 }
                 else
                 {
-                    double clipDurSec = Math.Max(0.05, clip.Duration.TotalSeconds);
-                    sb.Append("anullsrc=channel_layout=stereo:sample_rate=44100:d=")
-                      .Append(FormatSeconds(clipDurSec))
+                    sb.Append("anullsrc=cl=stereo:r=44100:d=")
+                      .Append(FormatSeconds(clipDur))
                       .Append("[a").Append(i).Append("];");
                 }
             }
@@ -392,7 +416,8 @@ public static class FfmpegArgsBuilder
 
     public static List<string> BuildCompilationArgs(
         CompilationExportJob job,
-        string filterScriptPath,
+        string filterArgument,
+        bool useFilterScriptFile,
         bool hasAudio,
         string temporaryOutputPath)
     {
@@ -422,8 +447,8 @@ public static class FfmpegArgsBuilder
             args.Add(clip.Media.Path);
         }
 
-        args.Add("-filter_complex_script");
-        args.Add(filterScriptPath);
+        args.Add(useFilterScriptFile ? "-/filter_complex" : "-filter_complex");
+        args.Add(filterArgument);
         args.Add("-map");
         args.Add("[v]");
 
