@@ -10,6 +10,7 @@ import {
   Play,
   Redo2,
   Scissors,
+  Settings,
   Trash2,
   Undo2,
   Volume2,
@@ -22,8 +23,11 @@ import {
   ArrowRightToLine,
 } from 'lucide-react';
 import type {
+  AppSettings,
+  CompileStatusResponse,
   ExportMode,
   ExportStatusResponse,
+  LoadedVideo,
   MediaInfo,
   Segment,
   SpriteStatus,
@@ -31,10 +35,37 @@ import type {
 import { SeekBar } from './components/SeekBar';
 import { Timeline } from './components/Timeline';
 import { SegmentsPanel } from './components/SegmentsPanel';
+import { VideosListPanel } from './components/VideosListPanel';
+import { SettingsModal } from './components/SettingsModal';
 import { formatTimecode, snapToNearestKeyframe } from './utils/timecode';
 
 const MIN_SEGMENT_DURATION = 0.1;
 const MAX_HISTORY = 200;
+const SETTINGS_STORAGE_KEY = 'videosplitter_settings_v1';
+
+const DEFAULT_SETTINGS: AppSettings = {
+  deleteCompilationVideosAfterSave: false,
+  compileResolution: 'first',
+};
+
+function loadInitialSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      deleteCompilationVideosAfterSave: Boolean(parsed.deleteCompilationVideosAfterSave),
+      compileResolution:
+        parsed.compileResolution === 'max' ||
+        parsed.compileResolution === '1080p' ||
+        parsed.compileResolution === '720p'
+          ? parsed.compileResolution
+          : 'first',
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
 
 function createSegmentId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -50,11 +81,15 @@ function cloneSegments(list: Segment[]): Segment[] {
 export function App() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const historyRef = useRef<{ past: Segment[][]; future: Segment[][] }>({ past: [], future: [] });
+  const historyMapRef = useRef<Map<string, { past: Segment[][]; future: Segment[][] }>>(new Map());
 
-  const [media, setMedia] = useState<MediaInfo | null>(null);
-  const [streamUrl, setStreamUrl] = useState<string | null>(null);
-  const [spriteStatus, setSpriteStatus] = useState<SpriteStatus | null>(null);
+  const [videos, setVideos] = useState<LoadedVideo[]>([]);
+  const videosRef = useRef<LoadedVideo[]>([]);
+  videosRef.current = videos;
+
+  const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
+  const activeVideoIdRef = useRef<string | null>(null);
+  activeVideoIdRef.current = activeVideoId;
 
   const [isLoadingMedia, setIsLoadingMedia] = useState(false);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
@@ -63,22 +98,16 @@ export function App() {
 
   // Playback state
   const [isPlaying, setIsPlaying] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
   const [volume, setVolume] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
 
   // Editing state
-  const [segments, setSegments] = useState<Segment[]>([]);
-  const segmentsRef = useRef<Segment[]>([]);
-  segmentsRef.current = segments;
-  const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [snapToKeyframes, setSnapToKeyframes] = useState(true);
-  const [zoom, setZoom] = useState(1);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
 
-  // Export state
+  // Export (single video split) state
   const [exportMode, setExportMode] = useState<ExportMode>('fast');
   const [crf, setCrf] = useState(18);
   const [template, setTemplate] = useState('{nom}_part{NN}');
@@ -86,48 +115,142 @@ export function App() {
   const [exportStatus, setExportStatus] = useState<ExportStatusResponse | null>(null);
   const [isExporting, setIsExporting] = useState(false);
 
-  const duration = media?.duration ?? 0;
+  // Compilation state
+  const [compileOutputName, setCompileOutputName] = useState('compilation');
+  const [compileJobId, setCompileJobId] = useState<string | null>(null);
+  const [compileStatus, setCompileStatus] = useState<CompileStatusResponse | null>(null);
+  const [isCompiling, setIsCompiling] = useState(false);
+  const handledCompileJobRef = useRef<string | null>(null);
 
-  const syncHistoryFlags = () => {
-    setCanUndo(historyRef.current.past.length > 0);
-    setCanRedo(historyRef.current.future.length > 0);
-  };
+  // Settings state
+  const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
-  const commitSegments = useCallback((next: Segment[], prevSnapshot?: Segment[]) => {
-    const snapshot = prevSnapshot ?? segmentsRef.current;
-    historyRef.current.past.push(cloneSegments(snapshot));
-    if (historyRef.current.past.length > MAX_HISTORY) {
-      historyRef.current.past.shift();
+  const handleChangeSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
     }
-    historyRef.current.future = [];
-    syncHistoryFlags();
-    segmentsRef.current = next;
-    setSegments(next);
   }, []);
 
-  const handleUndo = useCallback(() => {
-    const prev = historyRef.current.past.pop();
-    if (!prev) return;
-    historyRef.current.future.push(cloneSegments(segmentsRef.current));
-    syncHistoryFlags();
-    segmentsRef.current = prev;
-    setSegments(prev);
-    if (!prev.some((s) => s.id === selectedSegmentId)) {
-      setSelectedSegmentId(prev[0]?.id ?? null);
+  const activeVideo = useMemo(
+    () => videos.find((v) => v.media.id === activeVideoId) ?? null,
+    [videos, activeVideoId],
+  );
+
+  const media = activeVideo?.media ?? null;
+  const streamUrl = activeVideo?.streamUrl ?? null;
+  const spriteStatus = activeVideo?.spriteStatus ?? null;
+  const segments = activeVideo?.segments ?? [];
+  const selectedSegmentId = activeVideo?.selectedSegmentId ?? null;
+  const currentTime = activeVideo?.currentTime ?? 0;
+  const zoom = activeVideo?.zoom ?? 1;
+  const duration = media?.duration ?? 0;
+
+  const getHistoryFor = (videoId: string) => {
+    let entry = historyMapRef.current.get(videoId);
+    if (!entry) {
+      entry = { past: [], future: [] };
+      historyMapRef.current.set(videoId, entry);
     }
-  }, [selectedSegmentId]);
+    return entry;
+  };
+
+  const syncHistoryFlags = useCallback((videoId: string | null) => {
+    if (!videoId) {
+      setCanUndo(false);
+      setCanRedo(false);
+      return;
+    }
+    const entry = historyMapRef.current.get(videoId);
+    setCanUndo((entry?.past.length ?? 0) > 0);
+    setCanRedo((entry?.future.length ?? 0) > 0);
+  }, []);
+
+  const updateVideoById = useCallback(
+    (videoId: string, updater: (video: LoadedVideo) => LoadedVideo) => {
+      setVideos((prev) => prev.map((v) => (v.media.id === videoId ? updater(v) : v)));
+    },
+    [],
+  );
+
+  const commitSegments = useCallback(
+    (next: Segment[], prevSnapshot?: Segment[], nextSelectedId?: string | null) => {
+      const vidId = activeVideoIdRef.current;
+      if (!vidId) return;
+      const currentVid = videosRef.current.find((v) => v.media.id === vidId);
+      if (!currentVid) return;
+
+      const snapshot = prevSnapshot ?? currentVid.segments;
+      const entry = getHistoryFor(vidId);
+      entry.past.push(cloneSegments(snapshot));
+      if (entry.past.length > MAX_HISTORY) {
+        entry.past.shift();
+      }
+      entry.future = [];
+      syncHistoryFlags(vidId);
+
+      updateVideoById(vidId, (v) => ({
+        ...v,
+        segments: next,
+        selectedSegmentId:
+          nextSelectedId !== undefined
+            ? nextSelectedId
+            : next.some((s) => s.id === v.selectedSegmentId)
+              ? v.selectedSegmentId
+              : (next[0]?.id ?? null),
+      }));
+    },
+    [syncHistoryFlags, updateVideoById],
+  );
+
+  const handleUndo = useCallback(() => {
+    const vidId = activeVideoIdRef.current;
+    if (!vidId) return;
+    const currentVid = videosRef.current.find((v) => v.media.id === vidId);
+    if (!currentVid) return;
+
+    const entry = getHistoryFor(vidId);
+    const prev = entry.past.pop();
+    if (!prev) return;
+
+    entry.future.push(cloneSegments(currentVid.segments));
+    syncHistoryFlags(vidId);
+
+    updateVideoById(vidId, (v) => ({
+      ...v,
+      segments: prev,
+      selectedSegmentId: prev.some((s) => s.id === v.selectedSegmentId)
+        ? v.selectedSegmentId
+        : (prev[0]?.id ?? null),
+    }));
+  }, [syncHistoryFlags, updateVideoById]);
 
   const handleRedo = useCallback(() => {
-    const next = historyRef.current.future.pop();
+    const vidId = activeVideoIdRef.current;
+    if (!vidId) return;
+    const currentVid = videosRef.current.find((v) => v.media.id === vidId);
+    if (!currentVid) return;
+
+    const entry = getHistoryFor(vidId);
+    const next = entry.future.pop();
     if (!next) return;
-    historyRef.current.past.push(cloneSegments(segmentsRef.current));
-    syncHistoryFlags();
-    segmentsRef.current = next;
-    setSegments(next);
-    if (!next.some((s) => s.id === selectedSegmentId)) {
-      setSelectedSegmentId(next[0]?.id ?? null);
-    }
-  }, [selectedSegmentId]);
+
+    entry.past.push(cloneSegments(currentVid.segments));
+    syncHistoryFlags(vidId);
+
+    updateVideoById(vidId, (v) => ({
+      ...v,
+      segments: next,
+      selectedSegmentId: next.some((s) => s.id === v.selectedSegmentId)
+        ? v.selectedSegmentId
+        : (next[0]?.id ?? null),
+    }));
+  }, [syncHistoryFlags, updateVideoById]);
 
   // Smooth playhead animation frame loop while playing
   useEffect(() => {
@@ -135,8 +258,12 @@ export function App() {
     let rafId = 0;
     const tick = () => {
       const vid = videoRef.current;
-      if (vid) {
-        setCurrentTime(vid.currentTime);
+      const vidId = activeVideoIdRef.current;
+      if (vid && vidId) {
+        const t = vid.currentTime;
+        setVideos((prev) =>
+          prev.map((v) => (v.media.id === vidId ? { ...v, currentTime: t } : v)),
+        );
       }
       rafId = requestAnimationFrame(tick);
     };
@@ -144,38 +271,51 @@ export function App() {
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying]);
 
-  // Poll sprite sheet generation while video is loaded and sprites aren't done
+  // Poll sprite sheet generation for any video whose sprites aren't done
+  const pendingSpriteIdsKey = videos
+    .filter((v) => !v.spriteStatus?.done)
+    .map((v) => v.media.id)
+    .join(',');
+
   useEffect(() => {
-    if (!media) return;
+    if (!pendingSpriteIdsKey) return;
+    const pendingIds = pendingSpriteIdsKey.split(',').filter(Boolean);
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
-    const poll = async () => {
-      try {
-        const res = await fetch(`/api/videos/${media.id}/sprites`);
-        if (!res.ok) return;
-        const data = (await res.json()) as SpriteStatus;
-        if (cancelled) return;
-        setSpriteStatus(data);
-        if (!data.done) {
-          timer = setTimeout(poll, 700);
-        }
-      } catch {
-        // Retry silently if transient
-        if (!cancelled) {
-          timer = setTimeout(poll, 1200);
-        }
+    const pollAll = async () => {
+      let anyStillPending = false;
+      await Promise.all(
+        pendingIds.map(async (id) => {
+          try {
+            const res = await fetch(`/api/videos/${id}/sprites`);
+            if (!res.ok) return;
+            const data = (await res.json()) as SpriteStatus;
+            if (cancelled) return;
+            setVideos((prev) =>
+              prev.map((v) => (v.media.id === id ? { ...v, spriteStatus: data } : v)),
+            );
+            if (!data.done) {
+              anyStillPending = true;
+            }
+          } catch {
+            anyStillPending = true;
+          }
+        }),
+      );
+      if (!cancelled && anyStillPending) {
+        timer = setTimeout(pollAll, 800);
       }
     };
 
-    void poll();
+    void pollAll();
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [media]);
+  }, [pendingSpriteIdsKey]);
 
-  // Poll export job status
+  // Poll single-video export job status
   useEffect(() => {
     if (!exportJobId) return;
     let cancelled = false;
@@ -207,33 +347,185 @@ export function App() {
     };
   }, [exportJobId]);
 
-  const applyLoadedMedia = (loadedMedia: MediaInfo, url: string) => {
-    setMedia(loadedMedia);
-    setStreamUrl(url);
-    setSpriteStatus(null);
-    setIsPlaying(false);
-    setCurrentTime(0);
-    setZoom(1);
-    setExportJobId(null);
-    setExportStatus(null);
-    setIsExporting(false);
-    setErrorMessage(null);
-    setStatusNotice(null);
+  const removeVideosFromWorkspace = useCallback(
+    async (idsToRemove: string[]) => {
+      if (idsToRemove.length === 0) return;
+      const removeSet = new Set(idsToRemove);
 
-    const initialSegment: Segment = {
-      id: createSegmentId(),
-      name: 'Segment 1',
-      start: 0,
-      end: loadedMedia.duration,
-      enabled: true,
+      await Promise.all(
+        idsToRemove.map((id) =>
+          fetch(`/api/videos/${id}`, { method: 'DELETE' }).catch(() => {}),
+        ),
+      );
+
+      for (const id of idsToRemove) {
+        historyMapRef.current.delete(id);
+      }
+
+      const currentActiveId = activeVideoIdRef.current;
+      const remaining = videosRef.current.filter((v) => !removeSet.has(v.media.id));
+
+      if (currentActiveId && removeSet.has(currentActiveId)) {
+        const vid = videoRef.current;
+        if (vid) {
+          vid.pause();
+          vid.removeAttribute('src');
+          vid.load();
+        }
+        setIsPlaying(false);
+        const nextActive = remaining[0]?.media.id ?? null;
+        setActiveVideoId(nextActive);
+        syncHistoryFlags(nextActive);
+      }
+
+      setVideos(remaining);
+    },
+    [syncHistoryFlags],
+  );
+
+  // Poll compilation job status
+  useEffect(() => {
+    if (!compileJobId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/compile/${compileJobId}/status`);
+        if (!res.ok) return;
+        const data = (await res.json()) as CompileStatusResponse;
+        if (cancelled) return;
+        setCompileStatus(data);
+        if (data.done) {
+          setIsCompiling(false);
+          if (
+            data.status === 'completed' &&
+            data.downloadUrl &&
+            handledCompileJobRef.current !== data.jobId
+          ) {
+            handledCompileJobRef.current = data.jobId;
+
+            // Trigger download/save of the compiled video
+            const link = document.createElement('a');
+            link.href = data.downloadUrl;
+            link.download = data.fileName;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+
+            if (settingsRef.current.deleteCompilationVideosAfterSave) {
+              const count = data.videoIds.length;
+              await removeVideosFromWorkspace(data.videoIds);
+              if (!cancelled) {
+                setStatusNotice(
+                  `Compilation enregistrée (${data.fileName}) — ${count} vidéo(s) source supprimée(s).`,
+                );
+              }
+            } else {
+              setStatusNotice(`Compilation prête et enregistrée (${data.fileName}).`);
+            }
+          }
+        } else {
+          timer = setTimeout(poll, 400);
+        }
+      } catch {
+        if (!cancelled) {
+          timer = setTimeout(poll, 800);
+        }
+      }
     };
-    historyRef.current = { past: [], future: [] };
-    syncHistoryFlags();
-    setSegments([initialSegment]);
-    setSelectedSegmentId(initialSegment.id);
-  };
 
-  const handleClearVideo = async () => {
+    void poll();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+  }, [compileJobId, removeVideosFromWorkspace]);
+
+  const appendLoadedMedia = useCallback(
+    (loadedMedia: MediaInfo, url: string, activateIfEmpty = true) => {
+      const initialSegment: Segment = {
+        id: createSegmentId(),
+        name: 'Segment 1',
+        start: 0,
+        end: loadedMedia.duration,
+        enabled: true,
+      };
+      const newEntry: LoadedVideo = {
+        media: loadedMedia,
+        streamUrl: url,
+        spriteStatus: null,
+        segments: [initialSegment],
+        selectedSegmentId: initialSegment.id,
+        currentTime: 0,
+        zoom: 1,
+        includedInCompilation: true,
+      };
+      historyMapRef.current.set(loadedMedia.id, { past: [], future: [] });
+
+      setVideos((prev) => [...prev, newEntry]);
+      if (activateIfEmpty && !activeVideoIdRef.current) {
+        activeVideoIdRef.current = loadedMedia.id;
+        setActiveVideoId(loadedMedia.id);
+        setIsPlaying(false);
+        syncHistoryFlags(loadedMedia.id);
+      }
+      setErrorMessage(null);
+    },
+    [syncHistoryFlags],
+  );
+
+  const handleSelectVideo = useCallback(
+    (videoId: string) => {
+      if (videoId === activeVideoIdRef.current) return;
+      const vid = videoRef.current;
+      if (vid) {
+        vid.pause();
+      }
+      setIsPlaying(false);
+      setActiveVideoId(videoId);
+      syncHistoryFlags(videoId);
+    },
+    [syncHistoryFlags],
+  );
+
+  const handleRemoveVideo = useCallback(
+    async (videoId: string) => {
+      await removeVideosFromWorkspace([videoId]);
+    },
+    [removeVideosFromWorkspace],
+  );
+
+  const handleToggleInclude = useCallback(
+    (videoId: string) => {
+      updateVideoById(videoId, (v) => ({
+        ...v,
+        includedInCompilation: !v.includedInCompilation,
+      }));
+    },
+    [updateVideoById],
+  );
+
+  const handleReorderVideos = useCallback((fromIndex: number, toIndex: number) => {
+    setVideos((prev) => {
+      if (
+        fromIndex < 0 ||
+        toIndex < 0 ||
+        fromIndex >= prev.length ||
+        toIndex >= prev.length ||
+        fromIndex === toIndex
+      ) {
+        return prev;
+      }
+      const next = [...prev];
+      const [moved] = next.splice(fromIndex, 1);
+      if (!moved) return prev;
+      next.splice(toIndex, 0, moved);
+      return next;
+    });
+  }, []);
+
+  const handleClearAllVideos = async () => {
     const vid = videoRef.current;
     if (vid) {
       vid.pause();
@@ -245,50 +537,90 @@ export function App() {
       try {
         await fetch(`/api/export/${exportJobId}/cancel`, { method: 'POST' });
       } catch {
-        // Ignore cancellation network error
+        // Ignore
       }
     }
 
-    if (media) {
-      void fetch(`/api/videos/${media.id}`, { method: 'DELETE' }).catch(() => {});
+    if (isCompiling && compileJobId) {
+      try {
+        await fetch(`/api/compile/${compileJobId}/cancel`, { method: 'POST' });
+      } catch {
+        // Ignore
+      }
     }
 
-    setMedia(null);
-    setStreamUrl(null);
-    setSpriteStatus(null);
+    await Promise.all(
+      videos.map((v) => fetch(`/api/videos/${v.media.id}`, { method: 'DELETE' }).catch(() => {})),
+    );
+
+    historyMapRef.current.clear();
+    setVideos([]);
+    setActiveVideoId(null);
     setIsPlaying(false);
-    setCurrentTime(0);
-    setZoom(1);
     setExportJobId(null);
     setExportStatus(null);
     setIsExporting(false);
+    setCompileJobId(null);
+    setCompileStatus(null);
+    setIsCompiling(false);
     setErrorMessage(null);
     setStatusNotice(null);
-    historyRef.current = { past: [], future: [] };
-    syncHistoryFlags();
-    setSegments([]);
-    setSelectedSegmentId(null);
+    syncHistoryFlags(null);
   };
 
-  const handleUploadFile = async (file: File) => {
+  const handleUploadFiles = async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
     setIsLoadingMedia(true);
     setErrorMessage(null);
-    setStatusNotice(`Chargement de ${file.name}…`);
+    const errors: string[] = [];
+    let addedCount = 0;
+
     try {
-      const formData = new FormData();
-      formData.append('video', file);
-      const res = await fetch('/api/videos/upload', {
-        method: 'POST',
-        body: formData,
-      });
-      const data = (await res.json()) as { media?: MediaInfo; streamUrl?: string; error?: string };
-      if (!res.ok || !data.media || !data.streamUrl) {
-        throw new Error(data.error || 'Impossible de charger cette vidéo.');
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i]!;
+        setStatusNotice(
+          files.length > 1
+            ? `Chargement (${i + 1}/${files.length}) : ${file.name}…`
+            : `Chargement de ${file.name}…`,
+        );
+
+        try {
+          const formData = new FormData();
+          formData.append('video', file);
+          const res = await fetch('/api/videos/upload', {
+            method: 'POST',
+            body: formData,
+          });
+          const data = (await res.json()) as {
+            media?: MediaInfo;
+            streamUrl?: string;
+            error?: string;
+          };
+          if (!res.ok || !data.media || !data.streamUrl) {
+            throw new Error(data.error || `Impossible de charger ${file.name}.`);
+          }
+          appendLoadedMedia(data.media, data.streamUrl, true);
+          addedCount += 1;
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : `Erreur sur ${file.name}`);
+        }
       }
-      applyLoadedMedia(data.media, data.streamUrl);
-    } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : 'Erreur lors du chargement vidéo.');
-      setStatusNotice(null);
+
+      if (addedCount > 0) {
+        setStatusNotice(
+          addedCount > 1
+            ? `${addedCount} vidéos ajoutées à la compilation.`
+            : `Vidéo ajoutée à la liste.`,
+        );
+      } else {
+        setStatusNotice(null);
+      }
+
+      if (errors.length > 0) {
+        setErrorMessage(errors.join(' • '));
+      }
     } finally {
       setIsLoadingMedia(false);
     }
@@ -304,7 +636,8 @@ export function App() {
       if (!res.ok || !data.media || !data.streamUrl) {
         throw new Error(data.error || 'Échec de génération de la vidéo démo.');
       }
-      applyLoadedMedia(data.media, data.streamUrl);
+      appendLoadedMedia(data.media, data.streamUrl, true);
+      setStatusNotice('Vidéo de démonstration ajoutée.');
     } catch (err) {
       setErrorMessage(err instanceof Error ? err.message : 'Erreur de génération démo.');
       setStatusNotice(null);
@@ -315,15 +648,16 @@ export function App() {
 
   const seekTo = useCallback(
     (targetTime: number) => {
-      if (duration <= 0) return;
+      const vidId = activeVideoIdRef.current;
+      if (!vidId || duration <= 0) return;
       const clamped = Math.max(0, Math.min(duration, targetTime));
-      setCurrentTime(clamped);
+      updateVideoById(vidId, (v) => ({ ...v, currentTime: clamped }));
       const vid = videoRef.current;
       if (vid && Number.isFinite(clamped)) {
         vid.currentTime = clamped;
       }
     },
-    [duration],
+    [duration, updateVideoById],
   );
 
   const togglePlayPause = useCallback(() => {
@@ -347,7 +681,7 @@ export function App() {
     [media, seekTo],
   );
 
-  // Sync video audio/rate properties
+  // Sync video audio/rate properties when active video changes
   useEffect(() => {
     const vid = videoRef.current;
     if (!vid) return;
@@ -381,8 +715,7 @@ export function App() {
     };
 
     const next = [...segments.slice(0, idx), left, right, ...segments.slice(idx + 1)];
-    commitSegments(next);
-    setSelectedSegmentId(right.id);
+    commitSegments(next, undefined, right.id);
     setStatusNotice(`Coupe ajoutée à ${formatTimecode(rawCut, true)}`);
   }, [media, duration, snapToKeyframes, currentTime, segments, commitSegments]);
 
@@ -411,8 +744,7 @@ export function App() {
         start: cut,
       };
       const next = [trimmedOut, kept, ...segments.slice(1)];
-      commitSegments(next);
-      setSelectedSegmentId(kept.id);
+      commitSegments(next, undefined, kept.id);
       setStatusNotice(`Point d'entrée fixé à ${formatTimecode(cut, true)}`);
     } else {
       const prevSeg = segments[idx - 1]!;
@@ -453,8 +785,7 @@ export function App() {
         enabled: false,
       };
       const next = [...segments.slice(0, idx), kept, trimmedOut];
-      commitSegments(next);
-      setSelectedSegmentId(kept.id);
+      commitSegments(next, undefined, kept.id);
       setStatusNotice(`Point de sortie fixé à ${formatTimecode(cut, true)}`);
     } else {
       const nextSeg = segments[idx + 1]!;
@@ -483,8 +814,7 @@ export function App() {
       enabled: left.enabled || right.enabled,
     };
     const next = [...segments.slice(0, mergeIdx), merged, ...segments.slice(mergeIdx + 2)];
-    commitSegments(next);
-    setSelectedSegmentId(merged.id);
+    commitSegments(next, undefined, merged.id);
     setStatusNotice('Marqueur supprimé et segments fusionnés.');
   }, [segments, selectedSegmentId, commitSegments]);
 
@@ -492,38 +822,47 @@ export function App() {
   const markerDragStartSnapshotRef = useRef<Segment[] | null>(null);
   const handleMoveMarker = useCallback(
     (boundaryIndex: number, newTime: number, commit: boolean) => {
-      setSegments((current) => {
-        if (!markerDragStartSnapshotRef.current) {
-          markerDragStartSnapshotRef.current = cloneSegments(current);
-        }
-        const left = current[boundaryIndex];
-        const right = current[boundaryIndex + 1];
-        if (!left || !right) return current;
+      const vidId = activeVideoIdRef.current;
+      if (!vidId) return;
 
-        const minT = left.start + MIN_SEGMENT_DURATION;
-        const maxT = right.end - MIN_SEGMENT_DURATION;
-        const clamped = Math.max(minT, Math.min(maxT, newTime));
-
-        const next = cloneSegments(current);
-        next[boundaryIndex]!.end = clamped;
-        next[boundaryIndex + 1]!.start = clamped;
-
-        if (commit) {
-          const snapshot = markerDragStartSnapshotRef.current;
-          markerDragStartSnapshotRef.current = null;
-          if (snapshot) {
-            historyRef.current.past.push(snapshot);
-            if (historyRef.current.past.length > MAX_HISTORY) {
-              historyRef.current.past.shift();
-            }
-            historyRef.current.future = [];
-            syncHistoryFlags();
+      setVideos((prev) =>
+        prev.map((v) => {
+          if (v.media.id !== vidId) return v;
+          const current = v.segments;
+          if (!markerDragStartSnapshotRef.current) {
+            markerDragStartSnapshotRef.current = cloneSegments(current);
           }
-        }
-        return next;
-      });
+          const left = current[boundaryIndex];
+          const right = current[boundaryIndex + 1];
+          if (!left || !right) return v;
+
+          const minT = left.start + MIN_SEGMENT_DURATION;
+          const maxT = right.end - MIN_SEGMENT_DURATION;
+          const clamped = Math.max(minT, Math.min(maxT, newTime));
+
+          const next = cloneSegments(current);
+          next[boundaryIndex]!.end = clamped;
+          next[boundaryIndex + 1]!.start = clamped;
+
+          if (commit) {
+            const snapshot = markerDragStartSnapshotRef.current;
+            markerDragStartSnapshotRef.current = null;
+            if (snapshot) {
+              const entry = getHistoryFor(vidId);
+              entry.past.push(snapshot);
+              if (entry.past.length > MAX_HISTORY) {
+                entry.past.shift();
+              }
+              entry.future = [];
+              syncHistoryFlags(vidId);
+            }
+          }
+
+          return { ...v, segments: next };
+        }),
+      );
     },
-    [],
+    [syncHistoryFlags],
   );
 
   const handleToggleSegment = useCallback(
@@ -534,23 +873,41 @@ export function App() {
     [segments, commitSegments],
   );
 
-  const handleRenameSegment = useCallback(
-    (id: string, name: string) => {
-      const next = segments.map((s) => (s.id === id ? { ...s, name } : s));
-      setSegments(next);
-    },
-    [],
-  );
+  const handleRenameSegment = useCallback((id: string, name: string) => {
+    const vidId = activeVideoIdRef.current;
+    if (!vidId) return;
+    setVideos((prev) =>
+      prev.map((v) =>
+        v.media.id === vidId
+          ? { ...v, segments: v.segments.map((s) => (s.id === id ? { ...s, name } : s)) }
+          : v,
+      ),
+    );
+  }, []);
 
   const handleSelectSegment = useCallback(
     (id: string) => {
-      setSelectedSegmentId(id);
+      const vidId = activeVideoIdRef.current;
+      if (!vidId) return;
+      updateVideoById(vidId, (v) => ({ ...v, selectedSegmentId: id }));
       const seg = segments.find((s) => s.id === id);
       if (seg) {
         seekTo(seg.start);
       }
     },
-    [segments, seekTo],
+    [segments, seekTo, updateVideoById],
+  );
+
+  const handleSetZoom = useCallback(
+    (updater: number | ((z: number) => number)) => {
+      const vidId = activeVideoIdRef.current;
+      if (!vidId) return;
+      updateVideoById(vidId, (v) => ({
+        ...v,
+        zoom: typeof updater === 'function' ? updater(v.zoom) : updater,
+      }));
+    },
+    [updateVideoById],
   );
 
   const handleExport = async () => {
@@ -605,11 +962,70 @@ export function App() {
     }
   };
 
+  const handleStartCompile = async () => {
+    const included = videos.filter((v) => v.includedInCompilation);
+    if (included.length === 0) {
+      setErrorMessage('Sélectionnez au moins une vidéo à inclure dans la compilation.');
+      return;
+    }
+
+    const items = included
+      .map((v) => ({
+        videoId: v.media.id,
+        segments: v.segments
+          .filter((s) => s.enabled)
+          .map((s) => ({ start: s.start, end: s.end })),
+      }))
+      .filter((item) => item.segments.length > 0);
+
+    if (items.length === 0) {
+      setErrorMessage('Aucun segment activé dans les vidéos sélectionnées.');
+      return;
+    }
+
+    setErrorMessage(null);
+    setIsCompiling(true);
+    setCompileStatus(null);
+    handledCompileJobRef.current = null;
+    setStatusNotice('Compilation en cours…');
+
+    try {
+      const res = await fetch('/api/compile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          items,
+          outputName: compileOutputName,
+          crf,
+          targetResolution: settings.compileResolution,
+        }),
+      });
+      const data = (await res.json()) as { jobId?: string; error?: string };
+      if (!res.ok || !data.jobId) {
+        throw new Error(data.error || 'Impossible de lancer la compilation.');
+      }
+      setCompileJobId(data.jobId);
+    } catch (err) {
+      setIsCompiling(false);
+      setStatusNotice(null);
+      setErrorMessage(err instanceof Error ? err.message : 'Erreur au lancement de la compilation.');
+    }
+  };
+
+  const handleCancelCompile = async () => {
+    if (!compileJobId) return;
+    try {
+      await fetch(`/api/compile/${compileJobId}/cancel`, { method: 'POST' });
+    } catch {
+      // Polling will update status
+    }
+  };
+
   // Global keyboard shortcuts matching SPEC §5.2 & §5.6
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
         return;
       }
 
@@ -699,6 +1115,7 @@ export function App() {
     <div
       className="flex min-h-screen flex-col bg-[#121417] text-[#EDF0F5]"
       onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setIsDraggingFile(true);
       }}
@@ -706,23 +1123,23 @@ export function App() {
         if (e.currentTarget === e.target) setIsDraggingFile(false);
       }}
       onDrop={(e) => {
+        if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setIsDraggingFile(false);
-        const file = e.dataTransfer.files?.[0];
-        if (file) {
-          void handleUploadFile(file);
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          void handleUploadFiles(e.dataTransfer.files);
         }
       }}
     >
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept="video/*,.mkv,.avi,.mov,.mp4,.webm"
         className="hidden"
         onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            void handleUploadFile(file);
+          if (e.target.files && e.target.files.length > 0) {
+            void handleUploadFiles(e.target.files);
           }
           e.target.value = '';
         }}
@@ -740,6 +1157,7 @@ export function App() {
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={isLoadingMedia}
+            title="Ouvrir une ou plusieurs vidéos"
             className="inline-flex items-center gap-1.5 rounded border border-[#2E3440] bg-[#22262E] px-3 py-1.5 text-xs font-medium text-[#EDF0F5] hover:bg-[#2A2F3A] disabled:opacity-50"
           >
             <FolderOpen className="h-3.5 w-3.5" />
@@ -766,15 +1184,15 @@ export function App() {
             Exporter
           </button>
 
-          {media && (
+          {videos.length > 0 && (
             <button
               type="button"
-              onClick={() => void handleClearVideo()}
-              title="Supprimer la vidéo chargée et vider la zone vidéo"
+              onClick={() => void handleClearAllVideos()}
+              title="Supprimer toutes les vidéos chargées"
               className="inline-flex items-center gap-1.5 rounded border border-red-900/60 bg-red-950/30 px-2.5 py-1.5 text-xs font-medium text-red-200 hover:bg-red-950/60"
             >
               <Trash2 className="h-3.5 w-3.5" />
-              Vider / Supprimer
+              Tout vider
             </button>
           )}
 
@@ -805,7 +1223,7 @@ export function App() {
           </div>
         </div>
 
-        <div className="flex items-center gap-4 text-xs text-[#9AA3B2]">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-[#9AA3B2]">
           {statusNotice && <span className="text-[#60A5FA]">{statusNotice}</span>}
           {thumbnailStatusText && <span>{thumbnailStatusText}</span>}
           {mediaSummary && (
@@ -813,6 +1231,15 @@ export function App() {
               {media?.fileName} • {mediaSummary}
             </span>
           )}
+          <button
+            type="button"
+            onClick={() => setIsSettingsOpen(true)}
+            title="Paramètres"
+            className="inline-flex items-center gap-1.5 rounded border border-[#2E3440] bg-[#22262E] px-2.5 py-1.5 text-xs font-medium text-[#EDF0F5] hover:bg-[#2A2F3A]"
+          >
+            <Settings className="h-3.5 w-3.5 text-[#9AA3B2]" />
+            Paramètres
+          </button>
         </div>
       </header>
 
@@ -829,67 +1256,108 @@ export function App() {
         </div>
       )}
 
-      {/* 2. Video Player Zone */}
-      <div
-        onClick={() => {
-          if (streamUrl) togglePlayPause();
-        }}
-        className={`relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden border-b border-[#242832] bg-[#090A0C] ${
-          streamUrl ? 'cursor-pointer' : ''
-        }`}
-      >
-        {streamUrl ? (
-          <video
-            ref={videoRef}
-            src={streamUrl}
-            onPlay={() => setIsPlaying(true)}
-            onPause={() => setIsPlaying(false)}
-            onEnded={() => setIsPlaying(false)}
-            onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-            className="max-h-[48vh] w-full object-contain"
-          />
-        ) : (
-          <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
-            {isLoadingMedia ? (
-              <>
-                <Loader2 className="h-8 w-8 animate-spin text-[#3B82F6]" />
-                <p className="text-sm text-[#9AA3B2]">Analyse FFprobe et préparation de la vidéo…</p>
-              </>
-            ) : (
-              <>
-                <p className="text-sm text-[#9AA3B2]">
-                  Déposez une vidéo ici, cliquez sur <strong className="text-[#EDF0F5]">Ouvrir</strong> ou testez avec la vidéo de démonstration.
-                </p>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 rounded border border-[#2E3440] bg-[#1A1D23] px-3 py-1.5 text-xs font-medium hover:bg-[#22262E]"
-                  >
-                    <FolderOpen className="h-3.5 w-3.5" />
-                    Choisir un fichier vidéo
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleLoadDemo()}
-                    className="inline-flex items-center gap-1.5 rounded border border-[#3B82F6]/60 bg-[#1E3A5F]/50 px-3 py-1.5 text-xs font-medium text-[#EDF0F5] hover:bg-[#1E3A5F]"
-                  >
-                    <Film className="h-3.5 w-3.5 text-[#60A5FA]" />
-                    Charger la vidéo démo (24s)
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        )}
+      {/* 2. Video Player Zone + Multi-Video Compilation List */}
+      <div className="relative flex flex-1 flex-col border-b border-[#242832] lg:flex-row">
+        <div
+          onClick={() => {
+            if (streamUrl) togglePlayPause();
+          }}
+          className={`relative flex min-h-[260px] flex-1 items-center justify-center overflow-hidden bg-[#090A0C] ${
+            streamUrl ? 'cursor-pointer' : ''
+          }`}
+        >
+          {streamUrl ? (
+            <video
+              key={media?.id}
+              ref={videoRef}
+              src={streamUrl}
+              onLoadedMetadata={(e) => {
+                if (currentTime > 0 && Number.isFinite(currentTime)) {
+                  e.currentTarget.currentTime = currentTime;
+                }
+              }}
+              onPlay={() => setIsPlaying(true)}
+              onPause={() => setIsPlaying(false)}
+              onEnded={() => setIsPlaying(false)}
+              onTimeUpdate={(e) => {
+                const vidId = activeVideoIdRef.current;
+                const t = e.currentTarget.currentTime;
+                if (vidId) {
+                  setVideos((prev) =>
+                    prev.map((v) => (v.media.id === vidId ? { ...v, currentTime: t } : v)),
+                  );
+                }
+              }}
+              className="max-h-[48vh] w-full object-contain"
+            />
+          ) : (
+            <div className="flex flex-col items-center gap-3 px-6 py-12 text-center">
+              {isLoadingMedia ? (
+                <>
+                  <Loader2 className="h-8 w-8 animate-spin text-[#3B82F6]" />
+                  <p className="text-sm text-[#9AA3B2]">Analyse FFprobe et préparation des vidéos…</p>
+                </>
+              ) : (
+                <>
+                  <p className="text-sm text-[#9AA3B2]">
+                    Déposez une ou plusieurs vidéos ici, cliquez sur <strong className="text-[#EDF0F5]">Ouvrir</strong> ou testez avec la vidéo de démonstration.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        fileInputRef.current?.click();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded border border-[#2E3440] bg-[#1A1D23] px-3 py-1.5 text-xs font-medium hover:bg-[#22262E]"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      Choisir des fichiers vidéo
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleLoadDemo();
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded border border-[#3B82F6]/60 bg-[#1E3A5F]/50 px-3 py-1.5 text-xs font-medium text-[#EDF0F5] hover:bg-[#1E3A5F]"
+                    >
+                      <Film className="h-3.5 w-3.5 text-[#60A5FA]" />
+                      Charger la vidéo démo (24s)
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
 
-        {isDraggingFile && (
-          <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-dashed border-[#3B82F6] bg-[#121417]/80">
-            <span className="rounded bg-[#1A1D23] px-4 py-2 text-sm font-medium text-[#EDF0F5] shadow">
-              Relâchez pour ouvrir la vidéo
-            </span>
-          </div>
-        )}
+          {isDraggingFile && (
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center border-2 border-dashed border-[#3B82F6] bg-[#121417]/80">
+              <span className="rounded bg-[#1A1D23] px-4 py-2 text-sm font-medium text-[#EDF0F5] shadow">
+                Relâchez pour ajouter les vidéos
+              </span>
+            </div>
+          )}
+        </div>
+
+        <VideosListPanel
+          videos={videos}
+          activeVideoId={activeVideoId}
+          compileOutputName={compileOutputName}
+          isCompiling={isCompiling}
+          compileStatus={compileStatus}
+          deleteAfterSave={settings.deleteCompilationVideosAfterSave}
+          isLoadingMedia={isLoadingMedia}
+          onSelectVideo={handleSelectVideo}
+          onToggleInclude={handleToggleInclude}
+          onRemoveVideo={(id) => void handleRemoveVideo(id)}
+          onReorderVideos={handleReorderVideos}
+          onAddVideosClick={() => fileInputRef.current?.click()}
+          onChangeCompileOutputName={setCompileOutputName}
+          onStartCompile={() => void handleStartCompile()}
+          onCancelCompile={() => void handleCancelCompile()}
+          onOpenSettings={() => setIsSettingsOpen(true)}
+        />
       </div>
 
       {/* 3. Playback Controls & SeekBar */}
@@ -1079,7 +1547,7 @@ export function App() {
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.max(1, Number((z / 1.5).toFixed(2))))}
+                onClick={() => handleSetZoom((z) => Math.max(1, Number((z / 1.5).toFixed(2))))}
                 disabled={!media || zoom <= 1}
                 title="Zoom arrière"
                 className="rounded border border-[#2E3440] bg-[#22262E] p-1 hover:bg-[#2A2F3A] disabled:opacity-40"
@@ -1091,7 +1559,7 @@ export function App() {
               </span>
               <button
                 type="button"
-                onClick={() => setZoom((z) => Math.min(16, Number((z * 1.5).toFixed(2))))}
+                onClick={() => handleSetZoom((z) => Math.min(16, Number((z * 1.5).toFixed(2))))}
                 disabled={!media || zoom >= 16}
                 title="Zoom avant"
                 className="rounded border border-[#2E3440] bg-[#22262E] p-1 hover:bg-[#2A2F3A] disabled:opacity-40"
@@ -1100,7 +1568,7 @@ export function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setZoom(1)}
+                onClick={() => handleSetZoom(1)}
                 disabled={!media || zoom === 1}
                 title="Ajuster à la fenêtre"
                 className="inline-flex items-center gap-1 rounded border border-[#2E3440] bg-[#22262E] px-2 py-1 text-[11px] hover:bg-[#2A2F3A] disabled:opacity-40"
@@ -1121,7 +1589,7 @@ export function App() {
           snapToKeyframes={snapToKeyframes}
           spriteStatus={spriteStatus}
           zoom={zoom}
-          onZoomChange={setZoom}
+          onZoomChange={(nextZoom) => handleSetZoom(nextZoom)}
           onSeek={seekTo}
           onSelectSegment={handleSelectSegment}
           onMoveMarker={handleMoveMarker}
@@ -1143,6 +1611,14 @@ export function App() {
         onChangeCrf={setCrf}
         onChangeTemplate={setTemplate}
         onCancelExport={() => void handleCancelExport()}
+      />
+
+      {/* 6. Settings Modal */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        settings={settings}
+        onChangeSettings={handleChangeSettings}
+        onClose={() => setIsSettingsOpen(false)}
       />
     </div>
   );

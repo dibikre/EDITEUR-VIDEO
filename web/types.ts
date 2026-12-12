@@ -33,6 +33,17 @@ export interface Segment {
   enabled: boolean;
 }
 
+export interface LoadedVideo {
+  media: MediaInfo;
+  streamUrl: string;
+  spriteStatus: SpriteStatus | null;
+  segments: Segment[];
+  selectedSegmentId: string | null;
+  currentTime: number;
+  zoom: number;
+  includedInCompilation: boolean;
+}
+
 export type ExportMode = 'fast' | 'precise';
 
 export interface SegmentExportState {
@@ -53,4 +64,26 @@ export interface ExportStatusResponse {
   cancelled: boolean;
   totalFraction: number;
   segments: SegmentExportState[];
+}
+
+export type CompileTargetResolution = 'first' | 'max' | '1080p' | '720p';
+
+export interface CompileStatusResponse {
+  jobId: string;
+  videoIds: string[];
+  status: 'running' | 'completed' | 'error' | 'cancelled';
+  done: boolean;
+  cancelled: boolean;
+  fraction: number;
+  elapsedMs: number;
+  fileName: string;
+  downloadUrl: string | null;
+  error: string | null;
+  totalDuration: number;
+  clipCount: number;
+}
+
+export interface AppSettings {
+  deleteCompilationVideosAfterSave: boolean;
+  compileResolution: CompileTargetResolution;
 }

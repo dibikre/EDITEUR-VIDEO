@@ -76,6 +76,30 @@ interface ExportJobState {
   outputDir: string;
 }
 
+interface CompileClipInput {
+  session: VideoSession;
+  start: number;
+  end: number;
+}
+
+interface CompileJobState {
+  jobId: string;
+  videoIds: string[];
+  status: 'running' | 'completed' | 'error' | 'cancelled';
+  cancelled: boolean;
+  done: boolean;
+  fraction: number;
+  elapsedMs: number;
+  fileName: string;
+  outputDir: string;
+  outputPath: string;
+  downloadUrl: string | null;
+  error: string | null;
+  totalDuration: number;
+  clipCount: number;
+  process?: ChildProcess;
+}
+
 const PORT = 3000;
 const BASE_TMP = '/tmp/videosplitter';
 const UPLOAD_DIR = path.join(BASE_TMP, 'uploads');
@@ -88,6 +112,7 @@ fs.mkdirSync(EXPORT_DIR, { recursive: true });
 
 const sessions = new Map<string, VideoSession>();
 const exportJobs = new Map<string, ExportJobState>();
+const compileJobs = new Map<string, CompileJobState>();
 
 const upload = multer({
   dest: UPLOAD_DIR,
@@ -468,6 +493,123 @@ async function processExportQueue(
   job.done = true;
 }
 
+function makeEven(n: number): number {
+  const rounded = Math.max(2, Math.round(n));
+  return rounded % 2 === 0 ? rounded : rounded + 1;
+}
+
+function runCompileJob(
+  job: CompileJobState,
+  clips: CompileClipInput[],
+  targetWidth: number,
+  targetHeight: number,
+  targetFps: number,
+  crf: number,
+): void {
+  const partPath = `${job.outputPath}.part`;
+  const anyAudio = clips.some((c) => c.session.mediaInfo.hasAudio);
+  const args: string[] = ['-hide_banner', '-y'];
+
+  for (const clip of clips) {
+    args.push('-i', clip.session.filePath);
+  }
+
+  const filterParts: string[] = [];
+  const concatInputs: string[] = [];
+
+  clips.forEach((clip, i) => {
+    const dur = Math.max(0.05, clip.end - clip.start);
+    filterParts.push(
+      `[${i}:v]trim=start=${clip.start.toFixed(3)}:end=${clip.end.toFixed(3)},setpts=PTS-STARTPTS,` +
+        `scale=${targetWidth}:${targetHeight}:force_original_aspect_ratio=decrease,` +
+        `pad=${targetWidth}:${targetHeight}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=${targetFps},format=yuv420p[v${i}]`,
+    );
+
+    if (anyAudio) {
+      if (clip.session.mediaInfo.hasAudio) {
+        filterParts.push(
+          `[${i}:a]atrim=start=${clip.start.toFixed(3)}:end=${clip.end.toFixed(3)},asetpts=PTS-STARTPTS,` +
+            `aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[a${i}]`,
+        );
+      } else {
+        filterParts.push(
+          `anullsrc=channel_layout=stereo:sample_rate=44100:d=${dur.toFixed(3)}[a${i}]`,
+        );
+      }
+      concatInputs.push(`[v${i}][a${i}]`);
+    } else {
+      concatInputs.push(`[v${i}]`);
+    }
+  });
+
+  if (anyAudio) {
+    filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=1[outv][outa]`);
+  } else {
+    filterParts.push(`${concatInputs.join('')}concat=n=${clips.length}:v=1:a=0[outv]`);
+  }
+
+  args.push('-filter_complex', filterParts.join(';'));
+  args.push('-map', '[outv]');
+  if (anyAudio) {
+    args.push('-map', '[outa]', '-c:a', 'aac', '-b:a', '192k');
+  }
+  args.push(
+    '-c:v', 'libx264',
+    '-preset', 'veryfast',
+    '-crf', String(crf),
+    '-movflags', '+faststart',
+    '-f', 'mp4',
+    '-progress', 'pipe:1',
+    '-nostats',
+    partPath,
+  );
+
+  const startedAt = Date.now();
+  const child = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  job.process = child;
+
+  let stderrBuf = '';
+  child.stdout.on('data', (chunk: Buffer) => {
+    const text = chunk.toString('utf8');
+    for (const line of text.split(/\r?\n/)) {
+      if (line.startsWith('out_time_us=')) {
+        const us = Number(line.slice('out_time_us='.length));
+        if (Number.isFinite(us) && job.totalDuration > 0) {
+          job.fraction = Math.min(0.99, us / (job.totalDuration * 1_000_000));
+          job.elapsedMs = Date.now() - startedAt;
+        }
+      }
+    }
+  });
+
+  child.stderr.on('data', (chunk: Buffer) => {
+    stderrBuf += chunk.toString('utf8');
+  });
+
+  child.on('close', (code) => {
+    job.elapsedMs = Date.now() - startedAt;
+    if (job.cancelled) {
+      fs.rmSync(partPath, { force: true });
+      job.status = 'cancelled';
+      job.done = true;
+      return;
+    }
+
+    if (code === 0 && fs.existsSync(partPath)) {
+      fs.renameSync(partPath, job.outputPath);
+      job.fraction = 1;
+      job.status = 'completed';
+      job.downloadUrl = `/api/compile/${job.jobId}/download`;
+      job.done = true;
+    } else {
+      fs.rmSync(partPath, { force: true });
+      job.status = 'error';
+      job.error = stderrBuf.slice(-400) || `FFmpeg a quitté avec le code ${code}.`;
+      job.done = true;
+    }
+  });
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.use(express.json());
@@ -720,6 +862,149 @@ async function startServer(): Promise<void> {
       return;
     }
     res.download(fullPath, fileName);
+  });
+
+  app.post('/api/compile', (req: Request, res: Response) => {
+    const body = req.body as {
+      items?: Array<{
+        videoId?: string;
+        segments?: Array<{ start?: number; end?: number }>;
+      }>;
+      outputName?: string;
+      crf?: number;
+      targetResolution?: 'first' | 'max' | '1080p' | '720p';
+    };
+
+    const items = body.items ?? [];
+    if (items.length === 0) {
+      res.status(400).json({ error: 'Aucune vidéo sélectionnée pour la compilation.' });
+      return;
+    }
+
+    const clips: CompileClipInput[] = [];
+    const usedVideoIds: string[] = [];
+
+    for (const item of items) {
+      if (!item.videoId) continue;
+      const session = sessions.get(item.videoId);
+      if (!session || !fs.existsSync(session.filePath)) {
+        res.status(404).json({ error: 'Une des vidéos de la compilation est introuvable sur le serveur.' });
+        return;
+      }
+      if (!usedVideoIds.includes(session.id)) {
+        usedVideoIds.push(session.id);
+      }
+
+      const dur = session.mediaInfo.duration;
+      if (Array.isArray(item.segments)) {
+        for (const seg of item.segments) {
+          const start = Math.max(0, Math.min(dur, Number(seg.start ?? 0)));
+          const end = Math.max(0, Math.min(dur, Number(seg.end ?? dur)));
+          if (end - start >= 0.05) {
+            clips.push({ session, start, end });
+          }
+        }
+      } else {
+        clips.push({ session, start: 0, end: dur });
+      }
+    }
+
+    if (clips.length === 0) {
+      res.status(400).json({ error: 'Aucun segment actif à compiler.' });
+      return;
+    }
+
+    const firstInfo = clips[0]!.session.mediaInfo;
+    let targetWidth = makeEven(firstInfo.width);
+    let targetHeight = makeEven(firstInfo.height);
+    if (body.targetResolution === '1080p') {
+      targetWidth = 1920;
+      targetHeight = 1080;
+    } else if (body.targetResolution === '720p') {
+      targetWidth = 1280;
+      targetHeight = 720;
+    } else if (body.targetResolution === 'max') {
+      targetWidth = makeEven(Math.max(...clips.map((c) => c.session.mediaInfo.width)));
+      targetHeight = makeEven(Math.max(...clips.map((c) => c.session.mediaInfo.height)));
+    }
+
+    const targetFps = Math.min(60, Math.max(24, Math.round(firstInfo.fps || 30)));
+    const crf = Math.min(35, Math.max(12, Number(body.crf ?? 18)));
+    const totalDuration = clips.reduce((acc, c) => acc + Math.max(0.05, c.end - c.start), 0);
+
+    const rawName = (body.outputName ?? 'compilation').trim().replace(/\.mp4$/i, '') || 'compilation';
+    const fileName = `${sanitizeFileName(rawName)}.mp4`;
+
+    const jobId = crypto.randomBytes(6).toString('hex');
+    const outputDir = path.join(EXPORT_DIR, `compile_${jobId}`);
+    fs.mkdirSync(outputDir, { recursive: true });
+    const outputPath = path.join(outputDir, fileName);
+
+    const job: CompileJobState = {
+      jobId,
+      videoIds: usedVideoIds,
+      status: 'running',
+      cancelled: false,
+      done: false,
+      fraction: 0,
+      elapsedMs: 0,
+      fileName,
+      outputDir,
+      outputPath,
+      downloadUrl: null,
+      error: null,
+      totalDuration,
+      clipCount: clips.length,
+    };
+
+    compileJobs.set(jobId, job);
+    runCompileJob(job, clips, targetWidth, targetHeight, targetFps, crf);
+
+    res.json({ jobId });
+  });
+
+  app.get('/api/compile/:jobId/status', (req: Request, res: Response) => {
+    const job = compileJobs.get(String(req.params.jobId));
+    if (!job) {
+      res.status(404).json({ error: 'Tâche de compilation introuvable.' });
+      return;
+    }
+    res.json({
+      jobId: job.jobId,
+      videoIds: job.videoIds,
+      status: job.status,
+      done: job.done,
+      cancelled: job.cancelled,
+      fraction: job.fraction,
+      elapsedMs: job.elapsedMs,
+      fileName: job.fileName,
+      downloadUrl: job.downloadUrl,
+      error: job.error,
+      totalDuration: job.totalDuration,
+      clipCount: job.clipCount,
+    });
+  });
+
+  app.post('/api/compile/:jobId/cancel', (req: Request, res: Response) => {
+    const job = compileJobs.get(String(req.params.jobId));
+    if (!job) {
+      res.status(404).json({ error: 'Tâche introuvable.' });
+      return;
+    }
+    job.cancelled = true;
+    if (job.process && !job.process.killed) {
+      job.process.kill('SIGKILL');
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/compile/:jobId/download', (req: Request, res: Response) => {
+    const job = compileJobs.get(String(req.params.jobId));
+    if (!job || !fs.existsSync(job.outputPath)) {
+      res.status(404).end();
+      return;
+    }
+    res.download(job.outputPath, job.fileName);
   });
 
   const isProd = process.env.NODE_ENV === 'production';
