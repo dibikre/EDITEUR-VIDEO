@@ -366,7 +366,7 @@
                                                        FontWeight="SemiBold"
                                                        TextTrimming="CharacterEllipsis" />
                                             <StackPanel Orientation="Horizontal" Spacing="6">
-                                                <TextBlock Text="{Binding Duration, Converter={StaticResource TimeSpanConverter}}"
+                                                <TextBlock Text="{Binding SegmentSummaryText}"
                                                            Classes="muted"
                                                            FontFamily="Consolas"
                                                            FontSize="10.5" />
@@ -452,7 +452,12 @@
                                 Command="{Binding CompileVideosCommand}"
                                 HorizontalAlignment="Stretch"
                                 Focusable="False"
-                                ToolTip.Tip="Assembler toutes les vidéos incluses dans l'ordre en une seule vidéo MP4" />
+                                ToolTip.Tip="Assembler dans l'ordre les segments inclus (ou la vidéo entière si aucun segment n'a été découpé) en une seule vidéo MP4" />
+                        <TextBlock Text="Suppression auto des sources après enregistrement activée"
+                                   Foreground="{StaticResource WarningBrush}"
+                                   FontSize="10.5"
+                                   TextTrimming="CharacterEllipsis"
+                                   IsVisible="{Binding Settings.DeleteCompilationVideosAfterSave}" />
                     </StackPanel>
                 </Grid>
             </Border>

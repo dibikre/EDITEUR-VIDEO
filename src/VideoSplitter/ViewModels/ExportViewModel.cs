@@ -1288,8 +1288,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
 
     internal static async Task DeleteSourceFileWithRetriesAsync(string sourcePath)
     {
-        const int maxAttempts = 10;
-        const int retryDelayMs = 150;
+        const int maxAttempts = 20;
+        const int retryDelayMs = 200;
 
         for (int attempt = 0; attempt < maxAttempts; attempt++)
         {

@@ -14,6 +14,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     private readonly IAppLogger _logger;
     private bool _isReloadingAfterOverwrite;
     private bool _isSwappingCompilationMedia;
+    private bool _isRestoringCompilationSegments;
 
     public PlayerViewModel Player { get; }
     public TimelineViewModel Timeline { get; }
@@ -70,6 +71,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
 
             int includedCount = 0;
+            int totalClips = 0;
             long totalTicks = 0;
 
             for (int i = 0; i < CompilationVideos.Count; i++)
@@ -81,11 +83,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 }
 
                 includedCount++;
-                totalTicks += ComputeItemEffectiveDuration(item).Ticks;
+                IReadOnlyList<Segment>? segments = item.IsActive && Edit.HasMedia
+                    ? Edit.Segments
+                    : item.SavedSegments;
+                (int clipCount, TimeSpan itemDuration, _) = item.AnalyzeSegments(segments);
+                totalClips += clipCount;
+                totalTicks += itemDuration.Ticks;
             }
 
             var duration = TimeSpan.FromTicks(totalTicks);
-            return $"{includedCount} / {CompilationVideos.Count} vidéo(s) · {FormatDuration(duration)}";
+            return $"{includedCount} / {CompilationVideos.Count} vidéo(s) · {totalClips} plan(s) · {FormatDuration(duration)}";
         }
     }
 
@@ -607,8 +614,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             CompilationVideoItemViewModel item = CompilationVideos[i];
             if (string.Equals(item.FilePath, activeMedia.Path, StringComparison.OrdinalIgnoreCase))
             {
-                item.SavedSegments = Edit.Segments;
-                item.SavedSelectedSegmentId = Edit.SelectedSegmentId;
+                item.UpdateSavedSegments(Edit.Segments, Edit.SelectedSegmentId);
                 break;
             }
         }
@@ -629,29 +635,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CompilationSummaryText));
         CompileVideosCommand.NotifyCanExecuteChanged();
         ClearCompilationVideosCommand.NotifyCanExecuteChanged();
-    }
-
-    private TimeSpan ComputeItemEffectiveDuration(CompilationVideoItemViewModel item)
-    {
-        IReadOnlyList<Segment>? segments = item.IsActive && Edit.HasMedia
-            ? Edit.Segments
-            : item.SavedSegments;
-
-        if (segments is null || segments.Count == 0)
-        {
-            return item.Duration > TimeSpan.Zero ? item.Duration : TimeSpan.Zero;
-        }
-
-        long ticks = 0;
-        for (int i = 0; i < segments.Count; i++)
-        {
-            if (segments[i].Enabled && segments[i].Duration > TimeSpan.Zero)
-            {
-                ticks += segments[i].Duration.Ticks;
-            }
-        }
-
-        return TimeSpan.FromTicks(ticks);
     }
 
     private static string FormatDuration(TimeSpan duration)
@@ -709,11 +692,21 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                     SelectedCompilationVideo = match;
                 }
 
-                Edit.OnVideoOpened(openedMedia);
-                if (!_isReloadingAfterOverwrite && match?.SavedSegments is { Count: > 0 } savedSegments)
+                _isRestoringCompilationSegments = true;
+                try
                 {
-                    Edit.RestoreSavedSegments(savedSegments, match.SavedSelectedSegmentId);
+                    Edit.OnVideoOpened(openedMedia);
+                    if (!_isReloadingAfterOverwrite && match?.SavedSegments is { Count: > 0 } savedSegments)
+                    {
+                        Edit.RestoreSavedSegments(savedSegments, match.SavedSelectedSegmentId);
+                    }
                 }
+                finally
+                {
+                    _isRestoringCompilationSegments = false;
+                }
+
+                SaveActiveSegmentsToCompilationItem();
 
                 if (_isReloadingAfterOverwrite)
                 {
@@ -746,6 +739,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (e.PropertyName == nameof(EditViewModel.Segments))
         {
+            if (!_isRestoringCompilationSegments)
+            {
+                SaveActiveSegmentsToCompilationItem();
+            }
+
             Export.NotifySegmentsChanged();
             OnPropertyChanged(nameof(CompilationSummaryText));
             if (!_isReloadingAfterOverwrite)
