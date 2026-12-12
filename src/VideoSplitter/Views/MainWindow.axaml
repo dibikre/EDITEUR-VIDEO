@@ -106,10 +106,10 @@
         <!-- Espace de travail principal (adapte automatiquement aux videos portrait Width < Height) -->
         <Grid x:Name="MainWorkspaceGrid"
               Grid.Row="1"
-              RowDefinitions="*,Auto,Auto,Auto"
+              RowDefinitions="*,Auto,Auto"
               ColumnDefinitions="*,340">
 
-            <!-- 2. Zone lecteur (aucun controle superpose a VideoView ; ne jamais deparentaliser) -->
+            <!-- 2. Zone lecteur (aucun controle superpose dans l'arbre visuel de VideoView ; la barre de lecture flotte en Popup au survol) -->
             <Border x:Name="VideoHostBorder"
                     Grid.Row="0"
                     Grid.Column="0"
@@ -117,6 +117,9 @@
                     BorderBrush="{StaticResource BorderSubtleBrush}"
                     BorderThickness="0,0,0,1"
                     PointerPressed="OnVideoHostPointerPressed"
+                    PointerEntered="OnVideoHostPointerEntered"
+                    PointerMoved="OnVideoHostPointerMoved"
+                    PointerExited="OnVideoHostPointerExited"
                     DragDrop.AllowDrop="True">
                 <Panel>
                     <TextBlock Text="Déposez une ou plusieurs vidéos ici ou cliquez sur Ouvrir"
@@ -130,6 +133,124 @@
                                    HorizontalAlignment="Stretch"
                                    VerticalAlignment="Stretch"
                                    IsVisible="{Binding Player.IsMediaLoaded}" />
+
+                    <!-- Controles de lecture affiches au survol de la zone video -->
+                    <Popup x:Name="PlaybackHoverPopup"
+                           PlacementTarget="{Binding #VideoHostBorder}"
+                           Placement="AnchorAndGravity"
+                           PlacementAnchor="BottomLeft"
+                           PlacementGravity="BottomRight"
+                           PlacementConstraintAdjustment="None"
+                           ShouldUseOverlayLayer="False"
+                           IsLightDismissEnabled="False"
+                           Topmost="False">
+                        <Border x:Name="PlaybackOverlayBorder"
+                                Background="#EB1A1D23"
+                                BorderBrush="{StaticResource BorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="12,8"
+                                PointerEntered="OnPlaybackOverlayPointerEntered"
+                                PointerExited="OnPlaybackOverlayPointerExited">
+                            <Grid RowDefinitions="Auto,Auto">
+                                <Grid x:Name="PlaybackHeaderGrid"
+                                      Grid.Row="0"
+                                      ColumnDefinitions="*,Auto"
+                                      RowDefinitions="Auto"
+                                      Margin="0,0,0,6">
+                                    <StackPanel x:Name="TransportTimeStack"
+                                                Grid.Row="0"
+                                                Grid.Column="0"
+                                                Orientation="Horizontal"
+                                                VerticalAlignment="Center">
+                                        <Button Content="&lt; Image"
+                                                Command="{Binding Player.StepBackwardCommand}"
+                                                Focusable="False"
+                                                Padding="8,4"
+                                                MinHeight="26"
+                                                ToolTip.Tip="Image précédente (Flèche gauche)"
+                                                Margin="0,0,6,0" />
+                                        <Button Content="{Binding Player.IsPlaying, Converter={StaticResource BoolToTextConverter}, ConverterParameter=Pause|Lecture}"
+                                                Command="{Binding Player.PlayPauseCommand}"
+                                                Focusable="False"
+                                                Padding="10,4"
+                                                MinHeight="26"
+                                                MinWidth="84"
+                                                ToolTip.Tip="Lecture / Pause (Espace)"
+                                                Margin="0,0,6,0" />
+                                        <Button Content="Image &gt;"
+                                                Command="{Binding Player.StepForwardCommand}"
+                                                Focusable="False"
+                                                Padding="8,4"
+                                                MinHeight="26"
+                                                ToolTip.Tip="Image suivante (Flèche droite)"
+                                                Margin="0,0,12,0" />
+
+                                        <TextBlock FontFamily="Consolas"
+                                                   FontSize="12.5"
+                                                   Foreground="{StaticResource TextPrimaryBrush}">
+                                            <TextBlock.Text>
+                                                <MultiBinding StringFormat="{}{0} / {1}">
+                                                    <Binding Path="Player.Position" Converter="{StaticResource TimeSpanConverter}" ConverterParameter="ms" />
+                                                    <Binding Path="Player.Duration" Converter="{StaticResource TimeSpanConverter}" />
+                                                </MultiBinding>
+                                            </TextBlock.Text>
+                                        </TextBlock>
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="AudioSpeedStack"
+                                                Grid.Row="0"
+                                                Grid.Column="1"
+                                                Orientation="Horizontal"
+                                                HorizontalAlignment="Right"
+                                                VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal"
+                                                    VerticalAlignment="Center"
+                                                    IsVisible="{Binding Settings.ShowVolumeGauge}"
+                                                    Margin="0,0,12,0">
+                                            <Button Content="{Binding Player.IsMuted, Converter={StaticResource BoolToTextConverter}, ConverterParameter=Muet|Son}"
+                                                    Command="{Binding Player.ToggleMuteCommand}"
+                                                    Focusable="False"
+                                                    Padding="8,4"
+                                                    MinHeight="26"
+                                                    MinWidth="52" />
+                                            <Slider Width="88"
+                                                    Minimum="0"
+                                                    Maximum="100"
+                                                    Value="{Binding Player.Volume, Mode=TwoWay}"
+                                                    Focusable="False"
+                                                    IsEnabled="{Binding Player.IsMediaLoaded}"
+                                                    Margin="8,0,0,0" />
+                                        </StackPanel>
+
+                                        <TextBlock Text="Vitesse :" Classes="muted" Margin="0,0,6,0" />
+                                        <ComboBox x:Name="OverlaySpeedComboBox"
+                                                  Width="74"
+                                                  MinHeight="26"
+                                                  ItemsSource="{Binding Player.SpeedOptions}"
+                                                  SelectedItem="{Binding Player.Speed, Mode=TwoWay}"
+                                                  IsEnabled="{Binding Player.IsMediaLoaded}"
+                                                  Focusable="False">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <TextBlock Text="{Binding StringFormat={}{0:0.##}x}" />
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                    </StackPanel>
+                                </Grid>
+
+                                <controls:SeekBar x:Name="OverlaySeekBar"
+                                                  Grid.Row="1"
+                                                  Duration="{Binding Player.Duration}"
+                                                  Position="{Binding Player.Position}"
+                                                  Thumbnails="{Binding Player.Thumbnails}"
+                                                  IsEnabled="{Binding Player.IsMediaLoaded}"
+                                                  SeekRequested="OnSeekBarSeekRequested"
+                                                  SeekCompleted="OnSeekBarSeekCompleted" />
+                            </Grid>
+                        </Border>
+                    </Popup>
                 </Panel>
             </Border>
 
@@ -336,106 +457,9 @@
                 </Grid>
             </Border>
 
-            <!-- 3. Controles de lecture -->
-            <Border x:Name="PlaybackControlsBorder"
-                    Grid.Row="1"
-                    Grid.Column="0"
-                    Grid.ColumnSpan="2"
-                    Background="{StaticResource SurfaceBrush}"
-                    BorderBrush="{StaticResource BorderBrush}"
-                    BorderThickness="0,0,0,1"
-                    Padding="12,8">
-                <Grid RowDefinitions="Auto,Auto">
-                    <Grid x:Name="PlaybackHeaderGrid"
-                          Grid.Row="0"
-                          ColumnDefinitions="*,Auto"
-                          RowDefinitions="Auto"
-                          Margin="0,0,0,8">
-                        <StackPanel x:Name="TransportTimeStack"
-                                    Grid.Row="0"
-                                    Grid.Column="0"
-                                    Orientation="Horizontal"
-                                    VerticalAlignment="Center">
-                            <Button Content="&lt; Image"
-                                    Command="{Binding Player.StepBackwardCommand}"
-                                    Focusable="False"
-                                    ToolTip.Tip="Image précédente (Flèche gauche)"
-                                    Margin="0,0,6,0" />
-                            <Button Content="{Binding Player.IsPlaying, Converter={StaticResource BoolToTextConverter}, ConverterParameter=Pause|Lecture}"
-                                    Command="{Binding Player.PlayPauseCommand}"
-                                    Focusable="False"
-                                    MinWidth="92"
-                                    ToolTip.Tip="Lecture / Pause (Espace)"
-                                    Margin="0,0,6,0" />
-                            <Button Content="Image &gt;"
-                                    Command="{Binding Player.StepForwardCommand}"
-                                    Focusable="False"
-                                    ToolTip.Tip="Image suivante (Flèche droite)"
-                                    Margin="0,0,12,0" />
-
-                            <TextBlock FontFamily="Consolas"
-                                       FontSize="13"
-                                       Foreground="{StaticResource TextPrimaryBrush}">
-                                <TextBlock.Text>
-                                    <MultiBinding StringFormat="{}{0} / {1}">
-                                        <Binding Path="Player.Position" Converter="{StaticResource TimeSpanConverter}" ConverterParameter="ms" />
-                                        <Binding Path="Player.Duration" Converter="{StaticResource TimeSpanConverter}" />
-                                    </MultiBinding>
-                                </TextBlock.Text>
-                            </TextBlock>
-                        </StackPanel>
-
-                        <StackPanel x:Name="AudioSpeedStack"
-                                    Grid.Row="0"
-                                    Grid.Column="1"
-                                    Orientation="Horizontal"
-                                    HorizontalAlignment="Right"
-                                    VerticalAlignment="Center">
-                            <StackPanel Orientation="Horizontal"
-                                        VerticalAlignment="Center"
-                                        IsVisible="{Binding Settings.ShowVolumeGauge}"
-                                        Margin="0,0,16,0">
-                                <Button Content="{Binding Player.IsMuted, Converter={StaticResource BoolToTextConverter}, ConverterParameter=Muet|Son}"
-                                        Command="{Binding Player.ToggleMuteCommand}"
-                                        Focusable="False"
-                                        MinWidth="58" />
-                                <Slider Width="95"
-                                        Minimum="0"
-                                        Maximum="100"
-                                        Value="{Binding Player.Volume, Mode=TwoWay}"
-                                        Focusable="False"
-                                        IsEnabled="{Binding Player.IsMediaLoaded}"
-                                        Margin="8,0,0,0" />
-                            </StackPanel>
-
-                            <TextBlock Text="Vitesse :" Classes="muted" Margin="0,0,6,0" />
-                            <ComboBox Width="78"
-                                      ItemsSource="{Binding Player.SpeedOptions}"
-                                      SelectedItem="{Binding Player.Speed, Mode=TwoWay}"
-                                      IsEnabled="{Binding Player.IsMediaLoaded}"
-                                      Focusable="False">
-                                <ComboBox.ItemTemplate>
-                                    <DataTemplate>
-                                        <TextBlock Text="{Binding StringFormat={}{0:0.##}x}" />
-                                    </DataTemplate>
-                                </ComboBox.ItemTemplate>
-                            </ComboBox>
-                        </StackPanel>
-                    </Grid>
-
-                    <controls:SeekBar Grid.Row="1"
-                                      Duration="{Binding Player.Duration}"
-                                      Position="{Binding Player.Position}"
-                                      Thumbnails="{Binding Player.Thumbnails}"
-                                      IsEnabled="{Binding Player.IsMediaLoaded}"
-                                      SeekRequested="OnSeekBarSeekRequested"
-                                      SeekCompleted="OnSeekBarSeekCompleted" />
-                </Grid>
-            </Border>
-
-            <!-- 4. Zone timeline (toujours en bas sur toute la largeur ; ne jamais deparentaliser) -->
+            <!-- 3. Zone timeline (toujours en bas sur toute la largeur ; ne jamais deparentaliser) -->
             <Border x:Name="TimelineBorder"
-                    Grid.Row="2"
+                    Grid.Row="1"
                     Grid.Column="0"
                     Grid.ColumnSpan="2"
                     Background="{StaticResource WindowBackgroundBrush}"
@@ -463,9 +487,9 @@
                                        RangeZoomCleared="OnTimelineRangeZoomCleared" />
             </Border>
 
-            <!-- 5. Panneau du bas (mode paysage par defaut) -->
+            <!-- 4. Panneau du bas (mode paysage par defaut) -->
             <Border x:Name="BottomPanelsBorder"
-                    Grid.Row="3"
+                    Grid.Row="2"
                     Grid.Column="0"
                     Grid.ColumnSpan="2"
                     Height="215"
@@ -483,11 +507,13 @@
                         <TextBlock DockPanel.Dock="Left"
                                    Text="LISTE DES SEGMENTS"
                                    Classes="section-title"
-                                   Margin="0" />
+                                   Margin="0,0,8,0" />
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
                             <TextBlock Text="{Binding Edit.EditStatus}"
                                        Foreground="{StaticResource WarningBrush}"
                                        FontSize="12"
+                                       TextTrimming="CharacterEllipsis"
+                                       MaxWidth="240"
                                        Margin="0,0,12,0" />
                             <TextBlock Text="{Binding Edit.SummaryText}"
                                        Classes="muted" />

@@ -66,6 +66,8 @@ public partial class SeekBar : UserControl
         set => SetValue(ThumbnailsProperty, value);
     }
 
+    public bool IsDragging => _isDragging;
+
     public event EventHandler<TimeSpan>? SeekRequested;
     public event EventHandler<TimeSpan>? SeekCompleted;
 

@@ -38,6 +38,9 @@ public partial class MainWindow : Window
     private bool _isClosingPromptOpen;
     private bool _isPortraitLayout;
     private bool _startupBoundsApplied;
+    private bool _isPointerOverVideoHost;
+    private bool _isPointerOverPlaybackOverlay;
+    private readonly DispatcherTimer _videoHoverHideTimer = null!;
     private SettingsDialog? _activeSettingsDialog;
 
     public MainWindow()
@@ -58,8 +61,20 @@ public partial class MainWindow : Window
         ApplyStartupWindowBounds();
         ConfigureBridges();
 
+        _videoHoverHideTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(220)
+        };
+        _videoHoverHideTimer.Tick += OnVideoHoverHideTimerTick;
+
         Opened += OnWindowOpened;
         Closed += OnWindowClosed;
+        Deactivated += OnWindowDeactivated;
+        PositionChanged += OnWindowPositionChanged;
+        VideoHostBorder.SizeChanged += OnVideoHostSizeChanged;
+        PlaybackHoverPopup.Opened += OnPlaybackHoverPopupOpened;
+        OverlaySpeedComboBox.DropDownClosed += OnOverlaySpeedDropDownClosed;
+        OverlaySeekBar.SeekCompleted += OnOverlaySeekBarSeekCompleted;
         _viewModel.Player.ErrorOccurred += OnPlayerErrorOccurred;
         _viewModel.Player.PropertyChanged += OnPlayerPropertyChanged;
 
@@ -319,8 +334,18 @@ public partial class MainWindow : Window
 
     private void OnWindowClosed(object? sender, EventArgs e)
     {
+        _videoHoverHideTimer.Stop();
+        _videoHoverHideTimer.Tick -= OnVideoHoverHideTimerTick;
+        HidePlaybackHoverPopupImmediate();
+
         Opened -= OnWindowOpened;
         Closed -= OnWindowClosed;
+        Deactivated -= OnWindowDeactivated;
+        PositionChanged -= OnWindowPositionChanged;
+        VideoHostBorder.SizeChanged -= OnVideoHostSizeChanged;
+        PlaybackHoverPopup.Opened -= OnPlaybackHoverPopupOpened;
+        OverlaySpeedComboBox.DropDownClosed -= OnOverlaySpeedDropDownClosed;
+        OverlaySeekBar.SeekCompleted -= OnOverlaySeekBarSeekCompleted;
         _viewModel.Player.ErrorOccurred -= OnPlayerErrorOccurred;
         _viewModel.Player.PropertyChanged -= OnPlayerPropertyChanged;
         _viewModel.Player.PickVideoFileAsync = null;
@@ -358,15 +383,31 @@ public partial class MainWindow : Window
         {
             ApplyResponsiveLayout(_viewModel.Player.IsPortraitVideo);
         }
-        else if (e.PropertyName == nameof(PlayerViewModel.IsMediaLoaded) && _viewModel.Player.IsMediaLoaded)
+        else if (e.PropertyName == nameof(PlayerViewModel.IsMediaLoaded))
         {
-            Dispatcher.UIThread.Post(DisableNativeVideoHitTest, DispatcherPriority.Loaded);
+            if (_viewModel.Player.IsMediaLoaded)
+            {
+                Dispatcher.UIThread.Post(DisableNativeVideoHitTest, DispatcherPriority.Loaded);
+                if (_isPointerOverVideoHost)
+                {
+                    ShowPlaybackHoverPopup();
+                }
+            }
+            else
+            {
+                HidePlaybackHoverPopupImmediate();
+            }
         }
     }
 
     private void OnVideoHostPointerPressed(object? sender, PointerPressedEventArgs e)
     {
         if (!_viewModel.Player.IsMediaLoaded)
+        {
+            return;
+        }
+
+        if (IsSourceInsidePlaybackOverlay(e.Source))
         {
             return;
         }
@@ -378,6 +419,217 @@ public partial class MainWindow : Window
 
         _viewModel.Player.PlayPauseCommand.Execute(null);
         e.Handled = true;
+    }
+
+    private bool IsSourceInsidePlaybackOverlay(object? source)
+    {
+        if (source is not Visual visual)
+        {
+            return false;
+        }
+
+        Visual? node = visual;
+        while (node is not null)
+        {
+            if (ReferenceEquals(node, PlaybackOverlayBorder))
+            {
+                return true;
+            }
+
+            node = node.GetVisualParent();
+        }
+
+        return false;
+    }
+
+    private void OnVideoHostPointerEntered(object? sender, PointerEventArgs e)
+    {
+        _isPointerOverVideoHost = true;
+        _videoHoverHideTimer.Stop();
+        ShowPlaybackHoverPopup();
+    }
+
+    private void OnVideoHostPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_viewModel.Player.IsMediaLoaded)
+        {
+            return;
+        }
+
+        _isPointerOverVideoHost = true;
+        _videoHoverHideTimer.Stop();
+        if (!PlaybackHoverPopup.IsOpen)
+        {
+            ShowPlaybackHoverPopup();
+        }
+    }
+
+    private void OnVideoHostPointerExited(object? sender, PointerEventArgs e)
+    {
+        _isPointerOverVideoHost = false;
+        ScheduleHidePlaybackHoverPopup();
+    }
+
+    private void OnPlaybackOverlayPointerEntered(object? sender, PointerEventArgs e)
+    {
+        _isPointerOverPlaybackOverlay = true;
+        _videoHoverHideTimer.Stop();
+    }
+
+    private void OnPlaybackOverlayPointerExited(object? sender, PointerEventArgs e)
+    {
+        _isPointerOverPlaybackOverlay = false;
+        ScheduleHidePlaybackHoverPopup();
+    }
+
+    private void OnOverlaySpeedDropDownClosed(object? sender, EventArgs e)
+    {
+        if (!_isPointerOverVideoHost && !_isPointerOverPlaybackOverlay)
+        {
+            ScheduleHidePlaybackHoverPopup();
+        }
+    }
+
+    private void OnOverlaySeekBarSeekCompleted(object? sender, TimeSpan target)
+    {
+        if (!_isPointerOverVideoHost && !_isPointerOverPlaybackOverlay)
+        {
+            ScheduleHidePlaybackHoverPopup();
+        }
+    }
+
+    private void OnPlaybackHoverPopupOpened(object? sender, EventArgs e)
+    {
+        if (OperatingSystem.IsWindows()
+            && TopLevel.GetTopLevel(PlaybackOverlayBorder)?.TryGetPlatformHandle()?.Handle is nint hwnd
+            && hwnd != IntPtr.Zero)
+        {
+            nint exStyle = GetWindowLongPtr(hwnd, GwlExStyle);
+            nint updatedStyle = (nint)((long)exStyle | WsExNoActivate);
+            if (updatedStyle != exStyle)
+            {
+                SetWindowLongPtr(hwnd, GwlExStyle, updatedStyle);
+            }
+        }
+    }
+
+    private void OnWindowDeactivated(object? sender, EventArgs e)
+    {
+        if (OverlaySpeedComboBox.IsDropDownOpen || OverlaySeekBar.IsDragging)
+        {
+            return;
+        }
+
+        HidePlaybackHoverPopupImmediate();
+    }
+
+    private void OnWindowPositionChanged(object? sender, PixelPointEventArgs e)
+    {
+        if (PlaybackHoverPopup.IsOpen)
+        {
+            HidePlaybackHoverPopupImmediate();
+        }
+    }
+
+    private void OnVideoHostSizeChanged(object? sender, SizeChangedEventArgs e)
+    {
+        if (PlaybackHoverPopup.IsOpen)
+        {
+            UpdatePlaybackHoverPopupLayout();
+        }
+    }
+
+    private void OnVideoHoverHideTimerTick(object? sender, EventArgs e)
+    {
+        _videoHoverHideTimer.Stop();
+        if (_isPointerOverVideoHost
+            || _isPointerOverPlaybackOverlay
+            || OverlaySpeedComboBox.IsDropDownOpen
+            || OverlaySeekBar.IsDragging)
+        {
+            return;
+        }
+
+        PlaybackHoverPopup.IsOpen = false;
+    }
+
+    private void ShowPlaybackHoverPopup()
+    {
+        if (!_viewModel.Player.IsMediaLoaded || !IsVisible)
+        {
+            return;
+        }
+
+        if (!UpdatePlaybackHoverPopupLayout())
+        {
+            return;
+        }
+
+        bool wasOpen = PlaybackHoverPopup.IsOpen;
+        PlaybackHoverPopup.IsOpen = true;
+        if (!wasOpen)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (PlaybackHoverPopup.IsOpen)
+                {
+                    UpdatePlaybackHoverPopupLayout();
+                }
+            }, DispatcherPriority.Render);
+        }
+    }
+
+    private void ScheduleHidePlaybackHoverPopup()
+    {
+        if (!PlaybackHoverPopup.IsOpen)
+        {
+            return;
+        }
+
+        _videoHoverHideTimer.Stop();
+        _videoHoverHideTimer.Start();
+    }
+
+    private void HidePlaybackHoverPopupImmediate()
+    {
+        _videoHoverHideTimer.Stop();
+        _isPointerOverVideoHost = false;
+        _isPointerOverPlaybackOverlay = false;
+        if (PlaybackHoverPopup.IsOpen)
+        {
+            PlaybackHoverPopup.IsOpen = false;
+        }
+    }
+
+    private bool UpdatePlaybackHoverPopupLayout()
+    {
+        double hostWidth = VideoHostBorder.Bounds.Width;
+        double hostHeight = VideoHostBorder.Bounds.Height;
+        if (hostWidth <= 40.0 || hostHeight <= 40.0)
+        {
+            return false;
+        }
+
+        double minOverlayWidth = Math.Min(260.0, Math.Max(180.0, hostWidth - 16.0));
+        double targetWidth = Math.Clamp(hostWidth - 24.0, minOverlayWidth, 780.0);
+
+        ConfigurePlaybackHeaderForWidth(targetWidth);
+        PlaybackOverlayBorder.Width = targetWidth;
+        PlaybackOverlayBorder.Measure(new Size(targetWidth, double.PositiveInfinity));
+
+        double measuredHeight = PlaybackOverlayBorder.DesiredSize.Height;
+        double overlayHeight = measuredHeight > 0
+            ? measuredHeight
+            : (PlaybackOverlayBorder.Bounds.Height > 0 ? PlaybackOverlayBorder.Bounds.Height : 76.0);
+
+        const double bottomMargin = 14.0;
+        double horizontalOffset = Math.Max(0.0, (hostWidth - targetWidth) / 2.0);
+        double maxUpwardOffset = Math.Max(48.0, hostHeight - 16.0);
+        double verticalOffset = -Math.Min(maxUpwardOffset, overlayHeight + bottomMargin);
+
+        PlaybackHoverPopup.HorizontalOffset = horizontalOffset;
+        PlaybackHoverPopup.VerticalOffset = verticalOffset;
+        return true;
     }
 
     private void DisableNativeVideoHitTest()
@@ -407,6 +659,9 @@ public partial class MainWindow : Window
             IntPtr.Zero);
     }
 
+    private const int GwlExStyle = -20;
+    private const long WsExNoActivate = 0x08000000L;
+
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
     [DllImport("user32.dll")]
@@ -420,6 +675,12 @@ public partial class MainWindow : Window
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnableWindow(IntPtr hWnd, [MarshalAs(UnmanagedType.Bool)] bool bEnable);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = false)]
+    private static extern nint GetWindowLongPtr(nint hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = false)]
+    private static extern nint SetWindowLongPtr(nint hWnd, int nIndex, nint dwNewLong);
 
     private void ApplyResponsiveLayout(bool isPortrait)
     {
@@ -449,18 +710,12 @@ public partial class MainWindow : Window
             Grid.SetRow(PortraitRightHostBorder, 0);
             Grid.SetColumn(PortraitRightHostBorder, 1);
 
-            DetachFromPanelParent(PlaybackControlsBorder);
             DetachFromPanelParent(CompilationVideosBorder);
             DetachFromPanelParent(SegmentsCardBorder);
             DetachFromPanelParent(ExportOptionsBorder);
             DetachFromPanelParent(ExportProgressBorder);
 
-            ConfigurePlaybackHeaderForPortrait(true);
             ConfigurePanelCardsForPortrait(true);
-
-            Grid.SetRow(PlaybackControlsBorder, 0);
-            Grid.SetColumn(PlaybackControlsBorder, 0);
-            Grid.SetColumnSpan(PlaybackControlsBorder, 1);
 
             Grid.SetRow(CompilationVideosBorder, 0);
             Grid.SetColumn(CompilationVideosBorder, 0);
@@ -475,7 +730,6 @@ public partial class MainWindow : Window
             Grid.SetRow(ExportProgressBorder, 0);
             Grid.SetColumn(ExportProgressBorder, 0);
 
-            PortraitRightStack.Children.Add(PlaybackControlsBorder);
             PortraitRightStack.Children.Add(CompilationVideosBorder);
             PortraitRightStack.Children.Add(SegmentsCardBorder);
             PortraitRightStack.Children.Add(ExportOptionsBorder);
@@ -484,42 +738,35 @@ public partial class MainWindow : Window
         else
         {
             MainWorkspaceGrid.ColumnDefinitions = ColumnDefinitions.Parse("*,340");
-            MainWorkspaceGrid.RowDefinitions = RowDefinitions.Parse("*,Auto,Auto,Auto");
+            MainWorkspaceGrid.RowDefinitions = RowDefinitions.Parse("*,Auto,Auto");
 
             Grid.SetRow(VideoHostBorder, 0);
             Grid.SetColumn(VideoHostBorder, 0);
             Grid.SetColumnSpan(VideoHostBorder, 1);
 
-            Grid.SetRow(TimelineBorder, 2);
+            Grid.SetRow(TimelineBorder, 1);
             Grid.SetColumn(TimelineBorder, 0);
             Grid.SetColumnSpan(TimelineBorder, 2);
             TimelineBorder.BorderThickness = new Thickness(0, 0, 0, 1);
 
-            Grid.SetRow(BottomPanelsBorder, 3);
+            Grid.SetRow(BottomPanelsBorder, 2);
             Grid.SetColumn(BottomPanelsBorder, 0);
             Grid.SetColumnSpan(BottomPanelsBorder, 2);
 
             PortraitRightHostBorder.IsVisible = false;
             BottomPanelsBorder.IsVisible = true;
 
-            DetachFromPanelParent(PlaybackControlsBorder);
             DetachFromPanelParent(CompilationVideosBorder);
             DetachFromPanelParent(SegmentsCardBorder);
             DetachFromPanelParent(ExportOptionsBorder);
             DetachFromPanelParent(ExportProgressBorder);
 
-            ConfigurePlaybackHeaderForPortrait(false);
             ConfigurePanelCardsForPortrait(false);
 
             Grid.SetRow(CompilationVideosBorder, 0);
             Grid.SetColumn(CompilationVideosBorder, 1);
             Grid.SetColumnSpan(CompilationVideosBorder, 1);
             MainWorkspaceGrid.Children.Add(CompilationVideosBorder);
-
-            Grid.SetRow(PlaybackControlsBorder, 1);
-            Grid.SetColumn(PlaybackControlsBorder, 0);
-            Grid.SetColumnSpan(PlaybackControlsBorder, 2);
-            MainWorkspaceGrid.Children.Add(PlaybackControlsBorder);
 
             Grid.SetRow(SegmentsCardBorder, 0);
             Grid.SetColumn(SegmentsCardBorder, 0);
@@ -533,11 +780,22 @@ public partial class MainWindow : Window
             Grid.SetColumn(ExportProgressBorder, 4);
             BottomPanelsGrid.Children.Add(ExportProgressBorder);
         }
+
+        if (PlaybackHoverPopup.IsOpen)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (PlaybackHoverPopup.IsOpen)
+                {
+                    UpdatePlaybackHoverPopupLayout();
+                }
+            }, DispatcherPriority.Loaded);
+        }
     }
 
-    private void ConfigurePlaybackHeaderForPortrait(bool isPortrait)
+    private void ConfigurePlaybackHeaderForWidth(double overlayWidth)
     {
-        if (isPortrait)
+        if (overlayWidth < 580.0)
         {
             PlaybackHeaderGrid.ColumnDefinitions = ColumnDefinitions.Parse("*");
             PlaybackHeaderGrid.RowDefinitions = RowDefinitions.Parse("Auto,Auto");
@@ -573,36 +831,24 @@ public partial class MainWindow : Window
 
         if (isPortrait)
         {
-            PlaybackControlsBorder.Background = windowBg ?? surfaceBg;
-            PlaybackControlsBorder.BorderBrush = borderBrush;
-            PlaybackControlsBorder.BorderThickness = new Thickness(1);
-            PlaybackControlsBorder.CornerRadius = new CornerRadius(4);
-            PlaybackControlsBorder.Padding = new Thickness(10);
-
             CompilationVideosBorder.Background = windowBg ?? surfaceBg;
             CompilationVideosBorder.BorderBrush = borderBrush;
             CompilationVideosBorder.BorderThickness = new Thickness(1);
             CompilationVideosBorder.CornerRadius = new CornerRadius(4);
             CompilationVideosBorder.Padding = new Thickness(10);
-            CompilationVideosBorder.Height = 190;
+            CompilationVideosBorder.Height = 310;
 
             SegmentsCardBorder.Background = windowBg;
             SegmentsCardBorder.BorderBrush = borderBrush;
             SegmentsCardBorder.BorderThickness = new Thickness(1);
             SegmentsCardBorder.CornerRadius = new CornerRadius(4);
             SegmentsCardBorder.Padding = new Thickness(10);
-            SegmentsCardBorder.Height = 165;
+            SegmentsCardBorder.Height = 170;
 
             ExportProgressBorder.Height = 180;
         }
         else
         {
-            PlaybackControlsBorder.Background = surfaceBg;
-            PlaybackControlsBorder.BorderBrush = borderBrush;
-            PlaybackControlsBorder.BorderThickness = new Thickness(0, 0, 0, 1);
-            PlaybackControlsBorder.CornerRadius = new CornerRadius(0);
-            PlaybackControlsBorder.Padding = new Thickness(12, 8);
-
             CompilationVideosBorder.Background = surfaceBg;
             CompilationVideosBorder.BorderBrush = borderBrush;
             CompilationVideosBorder.BorderThickness = new Thickness(1, 0, 0, 1);
