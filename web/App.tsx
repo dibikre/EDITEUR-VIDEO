@@ -1126,8 +1126,9 @@ export function App() {
         if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setIsDraggingFile(false);
-        if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-          void handleUploadFiles(e.dataTransfer.files);
+        const droppedFiles = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        if (droppedFiles.length > 0) {
+          void handleUploadFiles(droppedFiles);
         }
       }}
     >
@@ -1135,13 +1136,16 @@ export function App() {
         ref={fileInputRef}
         type="file"
         multiple
-        accept="video/*,.mkv,.avi,.mov,.mp4,.webm"
-        className="hidden"
+        accept="video/*,.mp4,.mkv,.mov,.avi,.webm,.m4v,.ts,.wmv,.flv,.mpg,.mpeg"
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden="true"
         onChange={(e) => {
-          if (e.target.files && e.target.files.length > 0) {
-            void handleUploadFiles(e.target.files);
-          }
+          const selectedFiles = e.target.files ? Array.from(e.target.files) : [];
           e.target.value = '';
+          if (selectedFiles.length > 0) {
+            void handleUploadFiles(selectedFiles);
+          }
         }}
       />
 
