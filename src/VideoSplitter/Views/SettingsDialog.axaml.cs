@@ -24,6 +24,7 @@ public partial class SettingsDialog : Window
             ExportModeSectionBorder.IsEnabled = false;
             OutputFolderSectionBorder.IsEnabled = false;
             FileNamePatternSectionBorder.IsEnabled = false;
+            CompilationSectionBorder.IsEnabled = false;
             ExportLockHintText.IsVisible = true;
         }
 

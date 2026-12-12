@@ -84,6 +84,231 @@ public sealed class ExportService : IExportService
         return _singleVideoRunner.RunAsync(job, progress, ct);
     }
 
+    public async Task<ExportResult> ExportCompilationAsync(
+        CompilationExportJob job,
+        IProgress<ExportProgress> progress,
+        CancellationToken ct)
+    {
+        if (job.IsSkipped)
+        {
+            return new ExportResult(ExportOutcome.Skipped, null, null, job.OutputPath, null, TimeSpan.Zero);
+        }
+
+        if (ct.IsCancellationRequested)
+        {
+            return new ExportResult(ExportOutcome.Cancelled, "Export annulé", null, null, null, TimeSpan.Zero);
+        }
+
+        if (job.Clips.Count == 0)
+        {
+            return new ExportResult(ExportOutcome.Failed, "Aucune vidéo à compiler.", null, null, null, TimeSpan.Zero);
+        }
+
+        if (!File.Exists(_ffmpegPath))
+        {
+            string detail = $"Chemin attendu : {_ffmpegPath}";
+            _logger.Error($"Compilation impossible : ffmpeg.exe introuvable. {detail}");
+            return new ExportResult(
+                ExportOutcome.Failed,
+                "L'outil ffmpeg.exe est introuvable dans Assets\\ffmpeg.",
+                detail,
+                null,
+                null,
+                TimeSpan.Zero);
+        }
+
+        ExportResult firstAttempt = await RunCompilationAttemptAsync(job, job.Encoder, progress, ct).ConfigureAwait(false);
+
+        if (firstAttempt.Outcome == ExportOutcome.Failed
+            && job.AllowCpuFallback
+            && job.Encoder != EncoderKind.Cpu
+            && !ct.IsCancellationRequested)
+        {
+            _logger.Warn(
+                $"Échec de l'encodeur matériel {job.Encoder} pour la compilation. Repli automatique sur CPU (libx264). Détails : {firstAttempt.TechnicalDetails}");
+
+            progress.Report(new ExportProgress(job.JobId, 0.0, TimeSpan.Zero));
+            return await RunCompilationAttemptAsync(job, EncoderKind.Cpu, progress, ct).ConfigureAwait(false);
+        }
+
+        return firstAttempt;
+    }
+
+    private async Task<ExportResult> RunCompilationAttemptAsync(
+        CompilationExportJob job,
+        EncoderKind encoderToUse,
+        IProgress<ExportProgress> progress,
+        CancellationToken ct)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        string partPath = ExportPlanner.GetTemporaryPartPath(job.OutputPath);
+        string tempDir = Path.Combine(Path.GetTempPath(), "VideoSplitter", $"compile_{Guid.NewGuid():N}");
+        await DeletePartFileWithRetriesAsync(partPath).ConfigureAwait(false);
+
+        string commandLineText = string.Empty;
+
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+
+            string filterScriptPath = Path.Combine(tempDir, "filter_compile.txt");
+            string filterScript = FfmpegArgsBuilder.BuildCompilationFilterScript(job.Clips, out bool hasAudio);
+            var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+            await File.WriteAllTextAsync(filterScriptPath, filterScript, utf8NoBom, ct).ConfigureAwait(false);
+
+            CompilationExportJob effectiveJob = job with { Encoder = encoderToUse };
+            List<string> args = FfmpegArgsBuilder.BuildCompilationArgs(effectiveJob, filterScriptPath, hasAudio, partPath);
+            commandLineText = FormatCommandLine(args);
+
+            _logger.Info($"Démarrage compilation ({job.Clips.Count} plan(s), Encodeur={encoderToUse}) : ffmpeg {commandLineText}");
+
+            double totalDurationUs = 0.0;
+            for (int i = 0; i < job.Clips.Count; i++)
+            {
+                totalDurationUs += Math.Max(0.1, job.Clips[i].Duration.TotalSeconds) * 1_000_000.0;
+            }
+            totalDurationUs = Math.Max(1.0, totalDurationUs);
+
+            var stderrLines = new Queue<string>(MaxStderrLines + 1);
+            double lastReportedFraction = -1.0;
+            long lastReportTick = Environment.TickCount64;
+            int exitCode = -1;
+
+            Command command = Cli.Wrap(_ffmpegPath)
+                .WithArguments(args)
+                .WithValidation(CommandResultValidation.None);
+
+            await foreach (CommandEvent cmdEvent in command.ListenAsync(
+                Encoding.UTF8,
+                Encoding.UTF8,
+                ct,
+                CancellationToken.None).ConfigureAwait(false))
+            {
+                switch (cmdEvent)
+                {
+                    case StartedCommandEvent started:
+                        if (encoderToUse == EncoderKind.Cpu)
+                        {
+                            TrySetBelowNormalPriority(started.ProcessId);
+                        }
+                        break;
+
+                    case StandardOutputCommandEvent stdOut:
+                        HandleProgressLine(
+                            stdOut.Text,
+                            job.JobId,
+                            totalDurationUs,
+                            stopwatch,
+                            progress,
+                            ref lastReportedFraction,
+                            ref lastReportTick);
+                        break;
+
+                    case StandardErrorCommandEvent stdErr:
+                        if (!string.IsNullOrWhiteSpace(stdErr.Text))
+                        {
+                            if (stderrLines.Count >= MaxStderrLines)
+                            {
+                                stderrLines.Dequeue();
+                            }
+
+                            stderrLines.Enqueue(stdErr.Text);
+                        }
+                        break;
+
+                    case ExitedCommandEvent exited:
+                        exitCode = exited.ExitCode;
+                        break;
+                }
+            }
+
+            stopwatch.Stop();
+            string stderrTail = string.Join(Environment.NewLine, stderrLines);
+
+            if (exitCode == 0 && TryGetNonEmptyFileLength(partPath, out long partSize))
+            {
+                try
+                {
+                    File.Move(partPath, job.OutputPath, overwrite: true);
+                    progress.Report(new ExportProgress(job.JobId, 1.0, stopwatch.Elapsed));
+
+                    _logger.Info(
+                        $"Compilation réussie : {job.OutputPath} | Encodeur={encoderToUse} | Durée={stopwatch.Elapsed.TotalSeconds:F2} s | Taille={partSize} octets");
+
+                    return new ExportResult(
+                        ExportOutcome.Success,
+                        null,
+                        null,
+                        job.OutputPath,
+                        encoderToUse,
+                        stopwatch.Elapsed);
+                }
+                catch (Exception ex)
+                {
+                    await DeletePartFileWithRetriesAsync(partPath).ConfigureAwait(false);
+                    _logger.Error($"Impossible de finaliser la compilation '{job.OutputPath}'", ex);
+                    string message = ex is UnauthorizedAccessException
+                        ? "Accès refusé au dossier ou au fichier de sortie"
+                        : "Impossible d'écrire le fichier de compilation final";
+                    return new ExportResult(
+                        ExportOutcome.Failed,
+                        message,
+                        ex.ToString(),
+                        null,
+                        encoderToUse,
+                        stopwatch.Elapsed);
+                }
+            }
+
+            await DeletePartFileWithRetriesAsync(partPath).ConfigureAwait(false);
+            string userError = TranslateStderrToFrench(stderrTail, exitCode, ExportMode.Precise);
+            string technicalDetails = $"Commande : ffmpeg {commandLineText}{Environment.NewLine}Code de sortie : {exitCode}{Environment.NewLine}{stderrTail}";
+            _logger.Error($"Échec compilation '{job.OutputPath}' (code {exitCode}) : {stderrTail}");
+
+            return new ExportResult(
+                ExportOutcome.Failed,
+                userError,
+                technicalDetails,
+                null,
+                encoderToUse,
+                stopwatch.Elapsed);
+        }
+        catch (OperationCanceledException)
+        {
+            stopwatch.Stop();
+            await DeletePartFileWithRetriesAsync(partPath).ConfigureAwait(false);
+            _logger.Info($"Compilation annulée : {job.OutputPath}");
+            return new ExportResult(ExportOutcome.Cancelled, "Export annulé", null, null, encoderToUse, stopwatch.Elapsed);
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            await DeletePartFileWithRetriesAsync(partPath).ConfigureAwait(false);
+            _logger.Error($"Erreur d'exécution FFmpeg lors de la compilation '{job.OutputPath}'", ex);
+            return new ExportResult(
+                ExportOutcome.Failed,
+                "Impossible de lancer le processus FFmpeg.",
+                ex.ToString(),
+                null,
+                encoderToUse,
+                stopwatch.Elapsed);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempDir))
+                {
+                    Directory.Delete(tempDir, recursive: true);
+                }
+            }
+            catch
+            {
+                // Ignorer si un fichier temporaire reste brièvement verrouillé.
+            }
+        }
+    }
+
     private async Task<ExportResult> RunAttemptAsync(
         ExportJob job,
         EncoderKind encoderToUse,

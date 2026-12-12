@@ -16,6 +16,11 @@ public interface IExportQueue
         SingleVideoExportJob job,
         IProgress<ExportProgress> progress,
         CancellationToken ct);
+
+    Task<ExportResult> RunCompilationAsync(
+        CompilationExportJob job,
+        IProgress<ExportProgress> progress,
+        CancellationToken ct);
 }
 
 public sealed class ExportQueue : IExportQueue
@@ -33,6 +38,14 @@ public sealed class ExportQueue : IExportQueue
         CancellationToken ct)
     {
         return Task.Run(() => _exportService.ExportSingleVideoAsync(job, progress, ct), CancellationToken.None);
+    }
+
+    public Task<ExportResult> RunCompilationAsync(
+        CompilationExportJob job,
+        IProgress<ExportProgress> progress,
+        CancellationToken ct)
+    {
+        return Task.Run(() => _exportService.ExportCompilationAsync(job, progress, ct), CancellationToken.None);
     }
 
     public async Task<IReadOnlyList<ExportResult>> RunAsync(

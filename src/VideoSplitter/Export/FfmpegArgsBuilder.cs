@@ -281,6 +281,188 @@ public static class FfmpegArgsBuilder
         return args;
     }
 
+    public static string BuildCompilationFilterScript(
+        IReadOnlyList<CompilationClip> clips,
+        out bool hasAudio)
+    {
+        int targetW = 0;
+        int targetH = 0;
+        long bestArea = -1;
+        double targetFps = 0.0;
+        bool anyAudio = false;
+
+        for (int i = 0; i < clips.Count; i++)
+        {
+            MediaInfo media = clips[i].Media;
+            if (media.HasAudio)
+            {
+                anyAudio = true;
+            }
+
+            if (media.Width > 0 && media.Height > 0)
+            {
+                long area = (long)media.Width * media.Height;
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    targetW = media.Width;
+                    targetH = media.Height;
+                }
+            }
+
+            if (media.Fps > 0.0 && double.IsFinite(media.Fps) && media.Fps > targetFps)
+            {
+                targetFps = media.Fps;
+            }
+        }
+
+        if (targetW <= 0 || targetH <= 0)
+        {
+            targetW = 1280;
+            targetH = 720;
+        }
+
+        targetW = Math.Max(2, (targetW + 1) & ~1);
+        targetH = Math.Max(2, (targetH + 1) & ~1);
+        targetFps = targetFps > 0.0
+            ? Math.Clamp(Math.Round(targetFps, 3), 24.0, 60.0)
+            : 30.0;
+        string fpsText = targetFps.ToString("0.###", CultureInfo.InvariantCulture);
+
+        hasAudio = anyAudio;
+
+        var sb = new System.Text.StringBuilder(clips.Count * 220 + 64);
+        if (clips.Count == 1)
+        {
+            sb.Append("[0:v:0]scale=").Append(targetW).Append(':').Append(targetH)
+              .Append(":force_original_aspect_ratio=decrease,pad=").Append(targetW).Append(':').Append(targetH)
+              .Append(":(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=").Append(fpsText)
+              .Append(",format=yuv420p,setpts=PTS-STARTPTS[v]");
+
+            if (anyAudio)
+            {
+                sb.Append(';');
+                sb.Append("[0:a:0]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a]");
+            }
+
+            return sb.ToString();
+        }
+
+        for (int i = 0; i < clips.Count; i++)
+        {
+            CompilationClip clip = clips[i];
+            sb.Append('[').Append(i).Append(":v:0]scale=").Append(targetW).Append(':').Append(targetH)
+              .Append(":force_original_aspect_ratio=decrease,pad=").Append(targetW).Append(':').Append(targetH)
+              .Append(":(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=").Append(fpsText)
+              .Append(",format=yuv420p,setpts=PTS-STARTPTS[v").Append(i).Append("];");
+
+            if (anyAudio)
+            {
+                if (clip.Media.HasAudio)
+                {
+                    sb.Append('[').Append(i)
+                      .Append(":a:0]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,asetpts=PTS-STARTPTS[a")
+                      .Append(i).Append("];");
+                }
+                else
+                {
+                    double clipDurSec = Math.Max(0.05, clip.Duration.TotalSeconds);
+                    sb.Append("anullsrc=channel_layout=stereo:sample_rate=44100:d=")
+                      .Append(FormatSeconds(clipDurSec))
+                      .Append("[a").Append(i).Append("];");
+                }
+            }
+        }
+
+        for (int i = 0; i < clips.Count; i++)
+        {
+            sb.Append("[v").Append(i).Append(']');
+            if (anyAudio)
+            {
+                sb.Append("[a").Append(i).Append(']');
+            }
+        }
+
+        sb.Append("concat=n=").Append(clips.Count)
+          .Append(":v=1:a=").Append(anyAudio ? "1" : "0")
+          .Append(anyAudio ? "[v][a]" : "[v]");
+
+        return sb.ToString();
+    }
+
+    public static List<string> BuildCompilationArgs(
+        CompilationExportJob job,
+        string filterScriptPath,
+        bool hasAudio,
+        string temporaryOutputPath)
+    {
+        var args = new List<string>(job.Clips.Count * 6 + 32)
+        {
+            "-hide_banner",
+            "-nostdin",
+            "-y"
+        };
+
+        for (int i = 0; i < job.Clips.Count; i++)
+        {
+            CompilationClip clip = job.Clips[i];
+            TimeSpan dur = clip.Duration > TimeSpan.FromMilliseconds(50)
+                ? clip.Duration
+                : TimeSpan.FromMilliseconds(50);
+
+            if (clip.Start > TimeSpan.Zero)
+            {
+                args.Add("-ss");
+                args.Add(FormatSeconds(clip.Start));
+            }
+
+            args.Add("-t");
+            args.Add(FormatSeconds(dur));
+            args.Add("-i");
+            args.Add(clip.Media.Path);
+        }
+
+        args.Add("-filter_complex_script");
+        args.Add(filterScriptPath);
+        args.Add("-map");
+        args.Add("[v]");
+
+        if (hasAudio)
+        {
+            args.Add("-map");
+            args.Add("[a]");
+        }
+
+        args.Add("-sn");
+        args.Add("-dn");
+        args.Add("-map_chapters");
+        args.Add("-1");
+
+        AppendVideoEncoderArgs(args, job.Encoder, job.Crf);
+
+        if (hasAudio)
+        {
+            args.Add("-c:a");
+            args.Add("aac");
+            args.Add("-b:a");
+            args.Add("192k");
+        }
+
+        string ext = Path.GetExtension(temporaryOutputPath);
+        if (IsFastStartExtension(ext))
+        {
+            args.Add("-movflags");
+            args.Add("+faststart");
+        }
+
+        args.Add("-progress");
+        args.Add("pipe:1");
+        args.Add("-nostats");
+        args.Add(temporaryOutputPath);
+
+        return args;
+    }
+
     public static List<string> BuildEncoderTestArgs(EncoderKind encoder)
     {
         var args = new List<string>(24)

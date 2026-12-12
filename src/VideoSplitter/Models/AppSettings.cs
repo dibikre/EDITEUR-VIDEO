@@ -27,4 +27,5 @@ public sealed class AppSettings
     public int Volume { get; set; } = 100;
     public bool IsMuted { get; set; }
     public double PlaybackSpeed { get; set; } = 1.0;
+    public bool DeleteCompilationVideosAfterSave { get; set; }
 }

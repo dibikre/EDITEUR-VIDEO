@@ -149,7 +149,8 @@ public sealed class SettingsService : ISettingsService
             FollowPlayback = raw.FollowPlayback,
             Volume = volume,
             IsMuted = raw.IsMuted,
-            PlaybackSpeed = speed
+            PlaybackSpeed = speed,
+            DeleteCompilationVideosAfterSave = raw.DeleteCompilationVideosAfterSave
         };
     }
 

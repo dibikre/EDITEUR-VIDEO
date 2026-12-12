@@ -175,6 +175,9 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     public Task OpenAsync(string path) => OpenCoreAsync(path, confirmBeforeOpen: true);
 
+    public Task OpenPreProbedAsync(MediaInfo preProbed, bool confirmBeforeOpen = false)
+        => OpenCoreAsync(preProbed.Path, confirmBeforeOpen, preProbed);
+
     public Task ReloadAfterOverwriteAsync(string path) => OpenCoreAsync(path, confirmBeforeOpen: false);
 
     public async Task ReleaseMediaForOverwriteAsync()
@@ -214,7 +217,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         await Task.Delay(60);
     }
 
-    private async Task OpenCoreAsync(string path, bool confirmBeforeOpen)
+    private async Task OpenCoreAsync(string path, bool confirmBeforeOpen, MediaInfo? preProbed = null)
     {
         if (confirmBeforeOpen && BeforeOpenConfirmAsync is not null)
         {
@@ -239,7 +242,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
         try
         {
-            MediaInfo info = await _ffmpegService.ProbeAsync(path, ct);
+            MediaInfo info = preProbed ?? await _ffmpegService.ProbeAsync(path, ct);
             ct.ThrowIfCancellationRequested();
 
             if (_mediaPlayer.IsPlaying || _mediaPlayer.State == VLCState.Paused)

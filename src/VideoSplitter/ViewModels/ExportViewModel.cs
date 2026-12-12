@@ -712,6 +712,290 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         await runTask;
     }
 
+    public async Task CompileVideosAsync(
+        IReadOnlyList<CompilationClip> clips,
+        bool deleteCompilationVideosAfterSave,
+        Func<IReadOnlyList<string>, Task>? prepareDeleteSourcesAsync = null,
+        Func<IReadOnlyList<string>, string?, Task>? onSourcesDeletedAsync = null)
+    {
+        if (IsExporting || clips.Count == 0)
+        {
+            return;
+        }
+
+        HasExportErrors = false;
+
+        string targetFolder;
+        if (_outputFolderMode == OutputFolderMode.CustomFolder && !string.IsNullOrWhiteSpace(_customOutputFolder))
+        {
+            targetFolder = _customOutputFolder.Trim();
+        }
+        else
+        {
+            string firstDir = Path.GetDirectoryName(clips[0].Media.Path) ?? string.Empty;
+            targetFolder = _outputFolderMode == OutputFolderMode.SubfolderWithOriginalName && !string.IsNullOrEmpty(firstDir)
+                ? Path.Combine(firstDir, _outputSubfolderName)
+                : firstDir;
+        }
+
+        (bool folderOk, string? folderError) = await Task.Run(
+            () => ExportPlanner.ValidateOutputDirectory(targetFolder));
+
+        if (!folderOk)
+        {
+            if (_errorPrompt is not null)
+            {
+                await _errorPrompt.Invoke(folderError ?? "Dossier de sortie invalide.");
+            }
+            return;
+        }
+
+        OutputFolder = targetFolder;
+
+        long requiredBytes = ExportPlanner.EstimateRequiredBytesForCompilation(clips);
+        if (!await CheckDiskSpaceAsync(requiredBytes, hasPrecise: true))
+        {
+            return;
+        }
+
+        string firstSourceName = Path.GetFileNameWithoutExtension(clips[0].Media.Path);
+        string outputPath = ExportPlanner.BuildCompilationOutputPath(targetFolder, firstSourceName);
+        bool isSkipped = false;
+
+        if (File.Exists(outputPath))
+        {
+            ConflictPolicy? policy = _conflictPrompt is not null
+                ? await _conflictPrompt.Invoke([outputPath])
+                : ConflictPolicy.AutoRename;
+            if (policy is null)
+            {
+                return;
+            }
+
+            (outputPath, isSkipped) = ExportPlanner.ResolveSingleVideoConflict(outputPath, policy.Value);
+        }
+
+        (EncoderKind resolvedEncoder, bool allowCpuFallback) = ResolveEncoderChoice();
+
+        var job = new CompilationExportJob(
+            JobId: Guid.NewGuid(),
+            Clips: clips,
+            OutputPath: outputPath,
+            Encoder: resolvedEncoder,
+            Crf: Crf,
+            AllowCpuFallback: allowCpuFallback,
+            IsSkipped: isSkipped);
+
+        Task runTask = ExecuteCompilationExportAsync(
+            job,
+            deleteCompilationVideosAfterSave,
+            prepareDeleteSourcesAsync,
+            onSourcesDeletedAsync);
+        _activeExportTask = runTask;
+        await runTask;
+    }
+
+    private async Task ExecuteCompilationExportAsync(
+        CompilationExportJob job,
+        bool deleteCompilationVideosAfterSave,
+        Func<IReadOnlyList<string>, Task>? prepareDeleteSourcesAsync,
+        Func<IReadOnlyList<string>, string?, Task>? onSourcesDeletedAsync)
+    {
+        string displayFileName = Path.GetFileName(job.OutputPath);
+
+        Items.Clear();
+        _lastExportedFiles.Clear();
+        Summary = string.Empty;
+        EstimatedRemaining = string.Empty;
+        GlobalProgress = 0.0;
+        HasExportErrors = false;
+
+        var item = new ExportItemViewModel(
+            job.JobId,
+            $"Compilation ({job.Clips.Count} plan(s))",
+            displayFileName);
+
+        if (job.IsSkipped)
+        {
+            item.Status = ExportItemStatus.Ignore;
+            item.Message = "Ignoré (fichier existant)";
+            item.Fraction = 1.0;
+            Items.Add(item);
+            GlobalProgress = 1.0;
+            Summary = "Compilation ignorée (fichier existant)";
+            return;
+        }
+
+        item.Status = ExportItemStatus.EnCours;
+        item.Message = "En cours…";
+        Items.Add(item);
+
+        _exportCts?.Dispose();
+        _exportCts = new CancellationTokenSource();
+        CancellationToken ct = _exportCts.Token;
+
+        IsExporting = true;
+        var stopwatch = Stopwatch.StartNew();
+
+        try
+        {
+            SetThreadExecutionState(ExecutionState.EsContinuous | ExecutionState.EsSystemRequired);
+        }
+        catch
+        {
+            // Ignorer si SetThreadExecutionState echoue.
+        }
+
+        var progress = new Progress<ExportProgress>(p =>
+        {
+            if (_disposed || p.SegmentId != job.JobId)
+            {
+                return;
+            }
+
+            item.Fraction = p.Fraction;
+            GlobalProgress = Math.Clamp(p.Fraction, 0.0, 1.0);
+            if (GlobalProgress >= 0.02 && GlobalProgress < 0.999)
+            {
+                double elapsedSec = stopwatch.Elapsed.TotalSeconds;
+                double totalEstimatedSec = elapsedSec / GlobalProgress;
+                TimeSpan rem = TimeSpan.FromSeconds(Math.Max(0.0, totalEstimatedSec - elapsedSec));
+                EstimatedRemaining = $"reste ~ {(int)rem.TotalMinutes:D2}:{rem.Seconds:D2}";
+            }
+        });
+
+        bool compilationSucceeded = false;
+        string? compiledFinalPath = null;
+
+        try
+        {
+            ExportResult result = await _exportQueue.RunCompilationAsync(job, progress, ct);
+            stopwatch.Stop();
+
+            ApplyResultToItem(item, result);
+            if (result.Outcome == ExportOutcome.Success)
+            {
+                compilationSucceeded = true;
+                compiledFinalPath = result.FinalPath;
+                GlobalProgress = 1.0;
+                if (!string.IsNullOrEmpty(result.FinalPath))
+                {
+                    _lastExportedFiles.Add(result.FinalPath);
+                }
+
+                Summary = $"Compilation terminée ({job.Clips.Count} plan(s), {result.Elapsed.TotalSeconds:F1} s)";
+            }
+            else if (result.Outcome == ExportOutcome.Cancelled)
+            {
+                Summary = "Compilation annulée";
+            }
+            else if (result.Outcome == ExportOutcome.Skipped)
+            {
+                GlobalProgress = 1.0;
+                Summary = "Compilation ignorée (fichier existant)";
+            }
+            else
+            {
+                HasExportErrors = true;
+                Summary = "Échec de la compilation";
+            }
+
+            _logger.Info($"Compilation terminée : {Summary}");
+
+            if (!_disposed && result.Outcome != ExportOutcome.Cancelled)
+            {
+                try
+                {
+                    MessageBeep(MbIconAsterisk);
+                }
+                catch
+                {
+                    // Ignorer si aucun peripherique audio n'est disponible.
+                }
+            }
+        }
+        finally
+        {
+            try
+            {
+                SetThreadExecutionState(ExecutionState.EsContinuous);
+            }
+            catch
+            {
+                // Ignorer si SetThreadExecutionState echoue.
+            }
+
+            IsExporting = false;
+            EstimatedRemaining = string.Empty;
+            _activeExportTask = null;
+            _exportCts?.Dispose();
+            _exportCts = null;
+            OpenOutputFolderCommand.NotifyCanExecuteChanged();
+        }
+
+        if (!_disposed && compilationSucceeded && !string.IsNullOrEmpty(compiledFinalPath) && File.Exists(compiledFinalPath))
+        {
+            if (deleteCompilationVideosAfterSave)
+            {
+                var distinctPaths = new List<string>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { compiledFinalPath };
+                for (int i = 0; i < job.Clips.Count; i++)
+                {
+                    string src = job.Clips[i].Media.Path;
+                    if (!string.IsNullOrWhiteSpace(src) && seen.Add(src) && File.Exists(src))
+                    {
+                        distinctPaths.Add(src);
+                    }
+                }
+
+                if (distinctPaths.Count > 0)
+                {
+                    if (prepareDeleteSourcesAsync is not null)
+                    {
+                        await prepareDeleteSourcesAsync.Invoke(distinctPaths);
+                    }
+
+                    var deletedPaths = new List<string>(distinctPaths.Count);
+                    var failedPaths = new List<string>();
+                    foreach (string sourcePath in distinctPaths)
+                    {
+                        try
+                        {
+                            await DeleteSourceFileWithRetriesAsync(sourcePath);
+                            deletedPaths.Add(sourcePath);
+                            _logger.Info($"Vidéo de compilation supprimée après enregistrement : {sourcePath}");
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.Error($"Impossible de supprimer la vidéo de compilation '{sourcePath}'", ex);
+                            failedPaths.Add(Path.GetFileName(sourcePath));
+                        }
+                    }
+
+                    if (deletedPaths.Count > 0)
+                    {
+                        Summary = $"{Summary} · {deletedPaths.Count} source(s) supprimée(s)";
+                        if (onSourcesDeletedAsync is not null && !_disposed)
+                        {
+                            await onSourcesDeletedAsync.Invoke(deletedPaths, compiledFinalPath);
+                        }
+                    }
+
+                    if (failedPaths.Count > 0 && _errorPrompt is not null && !_disposed)
+                    {
+                        await _errorPrompt.Invoke(
+                            $"La compilation a été enregistrée, mais certaines vidéos sources n'ont pas pu être supprimées (verrouillées ou protégées) :\n{string.Join("\n", failedPaths)}");
+                    }
+                }
+            }
+
+            if (!_disposed && File.Exists(compiledFinalPath))
+            {
+                await PromptExternalPlaybackIfRequestedAsync(compiledFinalPath, 1);
+            }
+        }
+    }
+
     private async Task<bool> CheckDiskSpaceAsync(long requiredBytes, bool hasPrecise)
     {
         long? freeBytes = ExportPlanner.GetAvailableFreeSpaceBytes(OutputFolder);

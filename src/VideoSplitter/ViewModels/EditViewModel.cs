@@ -149,6 +149,27 @@ public sealed partial class EditViewModel : ObservableObject, IDisposable
         }
     }
 
+    public void RestoreSavedSegments(IReadOnlyList<Segment> savedSegments, Guid? selectedSegmentId)
+    {
+        if (!HasMedia || savedSegments.Count == 0)
+        {
+            return;
+        }
+
+        _history.Clear();
+        _history.Push(savedSegments);
+        _nextSegmentNumber = savedSegments.Count + 1;
+        PendingSegmentStart = null;
+        ClearTransientStatus();
+
+        Segments = savedSegments;
+        SelectedMarkerIndex = null;
+        SelectedSegmentId = ResolveSelectionAfterRestore(savedSegments, selectedSegmentId);
+
+        SyncSegmentRows();
+        UpdateCountersAndCommandStates();
+    }
+
     public void Reset()
     {
         CancelKeyframeAnalysis();

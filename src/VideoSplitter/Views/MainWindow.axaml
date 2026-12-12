@@ -35,8 +35,9 @@
             <DockPanel LastChildFill="False">
                 <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Content="Ouvrir"
-                            Command="{Binding Player.OuvrirCommand}"
+                            Command="{Binding OpenVideosCommand}"
                             Focusable="False"
+                            ToolTip.Tip="Ouvrir une ou plusieurs vidéos"
                             Margin="0,0,8,0" />
                     <Button Classes="primary"
                             IsEnabled="{Binding Export.CanStartExport}"
@@ -106,7 +107,7 @@
         <Grid x:Name="MainWorkspaceGrid"
               Grid.Row="1"
               RowDefinitions="*,Auto,Auto,Auto"
-              ColumnDefinitions="*">
+              ColumnDefinitions="*,340">
 
             <!-- 2. Zone lecteur (aucun controle superpose a VideoView ; ne jamais deparentaliser) -->
             <Border x:Name="VideoHostBorder"
@@ -118,7 +119,7 @@
                     PointerPressed="OnVideoHostPointerPressed"
                     DragDrop.AllowDrop="True">
                 <Panel>
-                    <TextBlock Text="Déposez une vidéo ici ou cliquez sur Ouvrir"
+                    <TextBlock Text="Déposez une ou plusieurs vidéos ici ou cliquez sur Ouvrir"
                                Classes="muted"
                                FontSize="14"
                                HorizontalAlignment="Center"
@@ -132,10 +133,214 @@
                 </Panel>
             </Border>
 
+            <!-- 2b. Zone compilation multi-videos -->
+            <Border x:Name="CompilationVideosBorder"
+                    Grid.Row="0"
+                    Grid.Column="1"
+                    Background="{StaticResource SurfaceBrush}"
+                    BorderBrush="{StaticResource BorderBrush}"
+                    BorderThickness="1,0,0,1"
+                    Padding="10"
+                    DragDrop.AllowDrop="True">
+                <Grid RowDefinitions="Auto,Auto,*,Auto">
+                    <DockPanel Grid.Row="0" LastChildFill="False" Margin="0,0,0,6">
+                        <TextBlock DockPanel.Dock="Left"
+                                   Text="COMPILATION VIDÉOS"
+                                   Classes="section-title"
+                                   VerticalAlignment="Center"
+                                   Margin="0" />
+                        <StackPanel DockPanel.Dock="Right"
+                                    Orientation="Horizontal"
+                                    Spacing="6"
+                                    VerticalAlignment="Center">
+                            <Button Content="+ Ajouter"
+                                    Command="{Binding AddCompilationVideosCommand}"
+                                    Focusable="False"
+                                    Padding="8,3"
+                                    MinHeight="24"
+                                    FontSize="11.5"
+                                    ToolTip.Tip="Sélectionner une ou plusieurs vidéos à ajouter à la compilation" />
+                            <Button Content="Vider"
+                                    Command="{Binding ClearCompilationVideosCommand}"
+                                    IsVisible="{Binding HasCompilationVideos}"
+                                    Focusable="False"
+                                    Padding="8,3"
+                                    MinHeight="24"
+                                    FontSize="11.5"
+                                    ToolTip.Tip="Retirer toutes les vidéos de la liste" />
+                        </StackPanel>
+                    </DockPanel>
+
+                    <Border Grid.Row="1"
+                            Background="{StaticResource SurfaceElevatedBrush}"
+                            BorderBrush="{StaticResource BorderBrush}"
+                            BorderThickness="1,1,1,0"
+                            CornerRadius="3,3,0,0"
+                            Padding="6,4">
+                        <Grid ColumnDefinitions="24,28,*,72,58">
+                            <TextBlock Grid.Column="0" Text="#" Classes="muted" FontWeight="SemiBold" />
+                            <TextBlock Grid.Column="1" Text="" Classes="muted" />
+                            <TextBlock Grid.Column="2" Text="Titre" Classes="muted" FontWeight="SemiBold" />
+                            <TextBlock Grid.Column="3" Text="Format" Classes="muted" FontWeight="SemiBold" />
+                            <TextBlock Grid.Column="4" Text="Ordre" Classes="muted" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                        </Grid>
+                    </Border>
+
+                    <Panel Grid.Row="2">
+                        <ListBox x:Name="CompilationVideosListBox"
+                                 CornerRadius="0,0,3,3"
+                                 ItemsSource="{Binding CompilationVideos}"
+                                 SelectedItem="{Binding SelectedCompilationVideo, Mode=TwoWay}"
+                                 SelectionMode="Single"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.Styles>
+                                <Style Selector="ListBoxItem">
+                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                    <Setter Property="Padding" Value="6,4" />
+                                    <Setter Property="Cursor" Value="Hand" />
+                                </Style>
+                            </ListBox.Styles>
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="Lire / Éditer cette vidéo"
+                                              Click="OnActivateCompilationVideoMenuClick" />
+                                    <Separator />
+                                    <MenuItem Header="Monter"
+                                              Command="{Binding #RootWindow.DataContext.MoveCompilationVideoUpCommand}"
+                                              CommandParameter="{Binding #CompilationVideosListBox.SelectedItem}" />
+                                    <MenuItem Header="Descendre"
+                                              Command="{Binding #RootWindow.DataContext.MoveCompilationVideoDownCommand}"
+                                              CommandParameter="{Binding #CompilationVideosListBox.SelectedItem}" />
+                                    <MenuItem Header="Retirer de la liste"
+                                              Command="{Binding #RootWindow.DataContext.RemoveCompilationVideoCommand}"
+                                              CommandParameter="{Binding #CompilationVideosListBox.SelectedItem}" />
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate DataType="vm:CompilationVideoItemViewModel">
+                                    <Grid ColumnDefinitions="24,28,*,72,58"
+                                          Opacity="{Binding RowOpacity}"
+                                          ToolTip.Tip="{Binding FilePath}">
+                                        <StackPanel Grid.Column="0"
+                                                    Orientation="Horizontal"
+                                                    Spacing="2"
+                                                    VerticalAlignment="Center">
+                                            <TextBlock Text="⋮" Classes="muted" FontSize="11" />
+                                            <TextBlock Text="{Binding Index}" FontSize="11.5" />
+                                        </StackPanel>
+
+                                        <CheckBox Grid.Column="1"
+                                                  IsChecked="{Binding IsIncluded, Mode=TwoWay}"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center"
+                                                  MinHeight="18"
+                                                  Padding="0"
+                                                  Focusable="False" />
+
+                                        <StackPanel Grid.Column="2"
+                                                    VerticalAlignment="Center"
+                                                    Margin="2,0,6,0">
+                                            <TextBlock Text="{Binding FileName}"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       TextTrimming="CharacterEllipsis" />
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock Text="{Binding Duration, Converter={StaticResource TimeSpanConverter}}"
+                                                           Classes="muted"
+                                                           FontFamily="Consolas"
+                                                           FontSize="10.5" />
+                                                <TextBlock Text="{Binding ActiveBadgeText}"
+                                                           Foreground="{StaticResource AccentHoverBrush}"
+                                                           FontSize="10"
+                                                           FontWeight="SemiBold"
+                                                           IsVisible="{Binding IsActive}" />
+                                            </StackPanel>
+                                        </StackPanel>
+
+                                        <TextBlock Grid.Column="3"
+                                                   Text="{Binding ResolutionText}"
+                                                   FontFamily="Consolas"
+                                                   FontSize="11.5"
+                                                   Foreground="{StaticResource TextSecondaryBrush}"
+                                                   VerticalAlignment="Center" />
+
+                                        <StackPanel Grid.Column="4"
+                                                    Orientation="Horizontal"
+                                                    Spacing="2"
+                                                    HorizontalAlignment="Right"
+                                                    VerticalAlignment="Center">
+                                            <Button Content="▲"
+                                                    Command="{Binding #RootWindow.DataContext.MoveCompilationVideoUpCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    Padding="3,1"
+                                                    MinHeight="20"
+                                                    MinWidth="17"
+                                                    FontSize="9"
+                                                    Focusable="False"
+                                                    ToolTip.Tip="Monter" />
+                                            <Button Content="▼"
+                                                    Command="{Binding #RootWindow.DataContext.MoveCompilationVideoDownCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    Padding="3,1"
+                                                    MinHeight="20"
+                                                    MinWidth="17"
+                                                    FontSize="9"
+                                                    Focusable="False"
+                                                    ToolTip.Tip="Descendre" />
+                                            <Button Content="✕"
+                                                    Command="{Binding #RootWindow.DataContext.RemoveCompilationVideoCommand}"
+                                                    CommandParameter="{Binding}"
+                                                    Padding="3,1"
+                                                    MinHeight="20"
+                                                    MinWidth="17"
+                                                    FontSize="9"
+                                                    Focusable="False"
+                                                    ToolTip.Tip="Retirer" />
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <TextBlock Text="Sélectionnez ou déposez plusieurs vidéos pour les réordonner par glisser-déposer et les compiler en une seule vidéo."
+                                   Classes="muted"
+                                   FontSize="11.5"
+                                   TextWrapping="Wrap"
+                                   TextAlignment="Center"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"
+                                   Margin="16"
+                                   IsHitTestVisible="False"
+                                   IsVisible="{Binding !HasCompilationVideos}" />
+                    </Panel>
+
+                    <StackPanel Grid.Row="3" Margin="0,6,0,0" Spacing="6">
+                        <DockPanel LastChildFill="False">
+                            <TextBlock DockPanel.Dock="Left"
+                                       Text="{Binding CompilationSummaryText}"
+                                       Classes="muted"
+                                       FontSize="11.5" />
+                            <TextBlock DockPanel.Dock="Right"
+                                       Text="Glisser-déposer ↕"
+                                       Classes="muted"
+                                       FontSize="10.5"
+                                       IsVisible="{Binding HasCompilationVideos}" />
+                        </DockPanel>
+                        <Button Content="Compiler en 1 vidéo"
+                                Classes="primary"
+                                Command="{Binding CompileVideosCommand}"
+                                HorizontalAlignment="Stretch"
+                                Focusable="False"
+                                ToolTip.Tip="Assembler toutes les vidéos incluses dans l'ordre en une seule vidéo MP4" />
+                    </StackPanel>
+                </Grid>
+            </Border>
+
             <!-- 3. Controles de lecture -->
             <Border x:Name="PlaybackControlsBorder"
                     Grid.Row="1"
                     Grid.Column="0"
+                    Grid.ColumnSpan="2"
                     Background="{StaticResource SurfaceBrush}"
                     BorderBrush="{StaticResource BorderBrush}"
                     BorderThickness="0,0,0,1"
@@ -232,6 +437,7 @@
             <Border x:Name="TimelineBorder"
                     Grid.Row="2"
                     Grid.Column="0"
+                    Grid.ColumnSpan="2"
                     Background="{StaticResource WindowBackgroundBrush}"
                     BorderBrush="{StaticResource BorderBrush}"
                     BorderThickness="0,0,0,1"
@@ -261,6 +467,7 @@
             <Border x:Name="BottomPanelsBorder"
                     Grid.Row="3"
                     Grid.Column="0"
+                    Grid.ColumnSpan="2"
                     Height="215"
                     Background="{StaticResource SurfaceBrush}"
                     Padding="12,10">

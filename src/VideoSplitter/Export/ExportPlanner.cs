@@ -146,6 +146,19 @@ public static class ExportPlanner
         return Path.Combine(outputFolder, truncatedStem + ext);
     }
 
+    public static string BuildCompilationOutputPath(
+        string outputFolder,
+        string firstSourceName)
+    {
+        const string ext = ".mp4";
+        string safeFirst = SanitizeComponent(firstSourceName, fallback: "compilation");
+        string baseStem = string.Equals(safeFirst, "compilation", StringComparison.OrdinalIgnoreCase)
+            ? "compilation"
+            : $"{safeFirst}_compilation";
+        string truncatedStem = TruncateStemForPathLimit(outputFolder, baseStem, ext, 1, 1);
+        return Path.Combine(outputFolder, truncatedStem + ext);
+    }
+
     public static (string StagingPath, string FinalOverwritePath) BuildOverwritePaths(
         string sourcePath,
         ExportMode mode)
@@ -365,6 +378,17 @@ public static class ExportPlanner
         }
 
         return EstimateRequiredBytesFromSeconds(media, includedSeconds);
+    }
+
+    public static long EstimateRequiredBytesForCompilation(IReadOnlyList<CompilationClip> clips)
+    {
+        long total = 0L;
+        for (int i = 0; i < clips.Count; i++)
+        {
+            total += EstimateRequiredBytesFromSeconds(clips[i].Media, Math.Max(0.0, clips[i].Duration.TotalSeconds));
+        }
+
+        return total;
     }
 
     private static long EstimateRequiredBytesFromSeconds(MediaInfo media, double includedSeconds)

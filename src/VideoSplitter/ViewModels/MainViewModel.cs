@@ -1,14 +1,19 @@
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using VideoSplitter.Models;
 using VideoSplitter.Services;
 
 namespace VideoSplitter.ViewModels;
 
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
+    private readonly IFfmpegService _ffmpegService;
     private readonly IAppLogger _logger;
     private bool _isReloadingAfterOverwrite;
+    private bool _isSwappingCompilationMedia;
 
     public PlayerViewModel Player { get; }
     public TimelineViewModel Timeline { get; }
@@ -16,10 +21,73 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public ExportViewModel Export { get; }
     public SettingsViewModel Settings { get; }
 
+    public ObservableCollection<CompilationVideoItemViewModel> CompilationVideos { get; } = [];
+
     public Func<Task<bool>>? ConfirmAbortExportForOpenAsync { get; set; }
+    public Func<Task<IReadOnlyList<string>>>? PickVideoFilesAsync { get; set; }
+    public Func<string, Task>? ShowMessageAsync { get; set; }
 
     [ObservableProperty]
     private string _title = "VideoSplitter";
+
+    [ObservableProperty]
+    private CompilationVideoItemViewModel? _selectedCompilationVideo;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanCompileVideos))]
+    private bool _isProbingCompilationVideos;
+
+    public bool HasCompilationVideos => CompilationVideos.Count > 0;
+
+    public bool CanCompileVideos
+    {
+        get
+        {
+            if (Export.IsExporting || IsProbingCompilationVideos)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < CompilationVideos.Count; i++)
+            {
+                if (CompilationVideos[i].IsIncluded)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    public string CompilationSummaryText
+    {
+        get
+        {
+            if (CompilationVideos.Count == 0)
+            {
+                return "Aucune vidéo dans la compilation";
+            }
+
+            int includedCount = 0;
+            long totalTicks = 0;
+
+            for (int i = 0; i < CompilationVideos.Count; i++)
+            {
+                CompilationVideoItemViewModel item = CompilationVideos[i];
+                if (!item.IsIncluded)
+                {
+                    continue;
+                }
+
+                includedCount++;
+                totalTicks += ComputeItemEffectiveDuration(item).Ticks;
+            }
+
+            var duration = TimeSpan.FromTicks(totalTicks);
+            return $"{includedCount} / {CompilationVideos.Count} vidéo(s) · {FormatDuration(duration)}";
+        }
+    }
 
     public MainViewModel(
         PlayerViewModel player,
@@ -27,6 +95,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         EditViewModel edit,
         ExportViewModel export,
         SettingsViewModel settings,
+        IFfmpegService ffmpegService,
         IAppLogger logger)
     {
         Player = player;
@@ -34,6 +103,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Edit = edit;
         Export = export;
         Settings = settings;
+        _ffmpegService = ffmpegService;
         _logger = logger;
 
         Export.Mode = Settings.ExportMode;
@@ -76,6 +146,387 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _logger.Info("MainViewModel initialise.");
     }
 
+    [RelayCommand]
+    private async Task OpenVideosAsync()
+    {
+        if (PickVideoFilesAsync is null)
+        {
+            return;
+        }
+
+        IReadOnlyList<string> paths = await PickVideoFilesAsync.Invoke();
+        if (paths.Count > 0)
+        {
+            await OpenVideoPathsAsync(paths);
+        }
+    }
+
+    [RelayCommand]
+    private async Task AddCompilationVideosAsync()
+    {
+        if (PickVideoFilesAsync is null)
+        {
+            return;
+        }
+
+        IReadOnlyList<string> paths = await PickVideoFilesAsync.Invoke();
+        if (paths.Count > 0)
+        {
+            await AddCompilationVideoPathsAsync(paths);
+        }
+    }
+
+    public async Task OpenVideoPathsAsync(IReadOnlyList<string> rawPaths)
+    {
+        if (rawPaths.Count == 0)
+        {
+            return;
+        }
+
+        if (!await ConfirmAndAbortExportBeforeOpenAsync())
+        {
+            return;
+        }
+
+        List<MediaInfo> probed = await ProbeSelectedFilesAsync(rawPaths, skipExistingInList: false);
+        if (probed.Count == 0)
+        {
+            return;
+        }
+
+        CompilationVideos.Clear();
+        for (int i = 0; i < probed.Count; i++)
+        {
+            CompilationVideos.Add(new CompilationVideoItemViewModel(probed[i], i + 1, NotifyCompilationStateChanged));
+        }
+
+        NotifyCompilationStateChanged();
+        await ActivateCompilationVideoCoreAsync(CompilationVideos[0], confirmBeforeOpen: false);
+    }
+
+    public async Task AddCompilationVideoPathsAsync(IReadOnlyList<string> rawPaths)
+    {
+        if (rawPaths.Count == 0)
+        {
+            return;
+        }
+
+        List<MediaInfo> probed = await ProbeSelectedFilesAsync(rawPaths, skipExistingInList: true);
+        if (probed.Count == 0)
+        {
+            return;
+        }
+
+        bool shouldOpenFirst = !Player.IsMediaLoaded;
+        int startIndex = CompilationVideos.Count;
+        for (int i = 0; i < probed.Count; i++)
+        {
+            CompilationVideos.Add(new CompilationVideoItemViewModel(probed[i], startIndex + i + 1, NotifyCompilationStateChanged));
+        }
+
+        NotifyCompilationStateChanged();
+
+        if (shouldOpenFirst && CompilationVideos.Count > 0)
+        {
+            await ActivateCompilationVideoCoreAsync(CompilationVideos[0], confirmBeforeOpen: false);
+        }
+    }
+
+    public Task ActivateCompilationVideoAsync(CompilationVideoItemViewModel? item)
+    {
+        return item is null
+            ? Task.CompletedTask
+            : ActivateCompilationVideoCoreAsync(item, confirmBeforeOpen: true);
+    }
+
+    private async Task ActivateCompilationVideoCoreAsync(CompilationVideoItemViewModel item, bool confirmBeforeOpen)
+    {
+        if (item.IsActive
+            && Player.IsMediaLoaded
+            && string.Equals(Player.MediaInfo?.Path, item.FilePath, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (confirmBeforeOpen && !await ConfirmAndAbortExportBeforeOpenAsync())
+        {
+            return;
+        }
+
+        SaveActiveSegmentsToCompilationItem();
+
+        _isSwappingCompilationMedia = true;
+        try
+        {
+            await Player.OpenPreProbedAsync(item.Media, confirmBeforeOpen: false);
+        }
+        finally
+        {
+            _isSwappingCompilationMedia = false;
+        }
+    }
+
+    public void MoveCompilationVideo(int oldIndex, int newIndex)
+    {
+        if (oldIndex < 0
+            || oldIndex >= CompilationVideos.Count
+            || newIndex < 0
+            || newIndex >= CompilationVideos.Count
+            || oldIndex == newIndex)
+        {
+            return;
+        }
+
+        CompilationVideoItemViewModel moving = CompilationVideos[oldIndex];
+        CompilationVideos.Move(oldIndex, newIndex);
+        ReindexCompilationVideos();
+        SelectedCompilationVideo = moving;
+        NotifyCompilationStateChanged();
+    }
+
+    [RelayCommand]
+    private void MoveCompilationVideoUp(CompilationVideoItemViewModel? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        int idx = CompilationVideos.IndexOf(item);
+        if (idx > 0)
+        {
+            MoveCompilationVideo(idx, idx - 1);
+        }
+    }
+
+    [RelayCommand]
+    private void MoveCompilationVideoDown(CompilationVideoItemViewModel? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        int idx = CompilationVideos.IndexOf(item);
+        if (idx >= 0 && idx < CompilationVideos.Count - 1)
+        {
+            MoveCompilationVideo(idx, idx + 1);
+        }
+    }
+
+    [RelayCommand]
+    private async Task RemoveCompilationVideoAsync(CompilationVideoItemViewModel? item)
+    {
+        if (item is null)
+        {
+            return;
+        }
+
+        bool wasActive = item.IsActive;
+        if (wasActive && !await ConfirmAndAbortExportBeforeOpenAsync())
+        {
+            return;
+        }
+
+        CompilationVideos.Remove(item);
+        ReindexCompilationVideos();
+        NotifyCompilationStateChanged();
+
+        if (!wasActive)
+        {
+            return;
+        }
+
+        if (CompilationVideos.Count > 0)
+        {
+            await ActivateCompilationVideoCoreAsync(CompilationVideos[0], confirmBeforeOpen: false);
+        }
+        else
+        {
+            await Player.ReleaseMediaForOverwriteAsync();
+            Edit.Reset();
+            Timeline.ResetForNewMedia();
+            Export.Reset();
+            Title = "VideoSplitter";
+            Settings.UpdateMediaSample(null);
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(HasCompilationVideos))]
+    private async Task ClearCompilationVideosAsync()
+    {
+        if (!await ConfirmAndAbortExportBeforeOpenAsync())
+        {
+            return;
+        }
+
+        CompilationVideos.Clear();
+        SelectedCompilationVideo = null;
+        await Player.ReleaseMediaForOverwriteAsync();
+        Edit.Reset();
+        Timeline.ResetForNewMedia();
+        Export.Reset();
+        Title = "VideoSplitter";
+        Settings.UpdateMediaSample(null);
+        NotifyCompilationStateChanged();
+    }
+
+    [RelayCommand(CanExecute = nameof(CanCompileVideos))]
+    private async Task CompileVideosAsync()
+    {
+        if (!CanCompileVideos)
+        {
+            return;
+        }
+
+        SaveActiveSegmentsToCompilationItem();
+
+        var clips = new List<CompilationClip>();
+        for (int i = 0; i < CompilationVideos.Count; i++)
+        {
+            CompilationVideoItemViewModel item = CompilationVideos[i];
+            if (!item.IsIncluded)
+            {
+                continue;
+            }
+
+            IReadOnlyList<Segment>? sourceSegments = item.IsActive && Edit.HasMedia
+                ? Edit.Segments
+                : item.SavedSegments;
+
+            if (sourceSegments is { Count: > 0 })
+            {
+                for (int s = 0; s < sourceSegments.Count; s++)
+                {
+                    Segment seg = sourceSegments[s];
+                    if (seg.Enabled && seg.Duration > TimeSpan.Zero)
+                    {
+                        clips.Add(new CompilationClip(item.Media, seg.Start, seg.End));
+                    }
+                }
+            }
+            else if (item.Media.Duration > TimeSpan.Zero)
+            {
+                clips.Add(new CompilationClip(item.Media, TimeSpan.Zero, item.Media.Duration));
+            }
+        }
+
+        if (clips.Count == 0)
+        {
+            if (ShowMessageAsync is not null)
+            {
+                await ShowMessageAsync.Invoke("Aucun segment inclus à compiler dans les vidéos sélectionnées.");
+            }
+            return;
+        }
+
+        await Export.CompileVideosAsync(
+            clips,
+            Settings.DeleteCompilationVideosAfterSave,
+            prepareDeleteSourcesAsync: async pathsToDelete =>
+            {
+                string? activePath = Player.MediaInfo?.Path;
+                if (!string.IsNullOrWhiteSpace(activePath)
+                    && pathsToDelete.Any(p => string.Equals(p, activePath, StringComparison.OrdinalIgnoreCase)))
+                {
+                    await Player.ReleaseMediaForOverwriteAsync();
+                    Edit.Reset();
+                    Timeline.ResetForNewMedia();
+                    Title = "VideoSplitter";
+                    Settings.UpdateMediaSample(null);
+                }
+            },
+            onSourcesDeletedAsync: async (deletedPaths, _) =>
+            {
+                var deletedSet = new HashSet<string>(deletedPaths, StringComparer.OrdinalIgnoreCase);
+                for (int i = CompilationVideos.Count - 1; i >= 0; i--)
+                {
+                    if (deletedSet.Contains(CompilationVideos[i].FilePath))
+                    {
+                        CompilationVideos.RemoveAt(i);
+                    }
+                }
+
+                ReindexCompilationVideos();
+                NotifyCompilationStateChanged();
+
+                if (!Player.IsMediaLoaded && CompilationVideos.Count > 0)
+                {
+                    await ActivateCompilationVideoCoreAsync(CompilationVideos[0], confirmBeforeOpen: false);
+                }
+            });
+    }
+
+    private async Task<List<MediaInfo>> ProbeSelectedFilesAsync(
+        IReadOnlyList<string> rawPaths,
+        bool skipExistingInList)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (skipExistingInList)
+        {
+            for (int i = 0; i < CompilationVideos.Count; i++)
+            {
+                seen.Add(CompilationVideos[i].FilePath);
+            }
+        }
+
+        var candidates = new List<string>(rawPaths.Count);
+        for (int i = 0; i < rawPaths.Count; i++)
+        {
+            string path = rawPaths[i];
+            if (!string.IsNullOrWhiteSpace(path)
+                && File.Exists(path)
+                && PlayerViewModel.IsSupportedVideoFile(path)
+                && seen.Add(path))
+            {
+                candidates.Add(path);
+            }
+        }
+
+        var probed = new List<MediaInfo>(candidates.Count);
+        if (candidates.Count == 0)
+        {
+            return probed;
+        }
+
+        var errors = new List<string>();
+        IsProbingCompilationVideos = true;
+        try
+        {
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                string path = candidates[i];
+                try
+                {
+                    MediaInfo info = await _ffmpegService.ProbeAsync(path, CancellationToken.None);
+                    probed.Add(info);
+                }
+                catch (MediaProbeException ex)
+                {
+                    _logger.Error($"Echec d'analyse ({path}) : {ex.UserMessage}", ex);
+                    errors.Add($"{Path.GetFileName(path)} : {ex.UserMessage}");
+                }
+                catch (Exception ex)
+                {
+                    _logger.Error($"Erreur d'analyse ({path})", ex);
+                    errors.Add($"{Path.GetFileName(path)} : {ex.Message}");
+                }
+            }
+        }
+        finally
+        {
+            IsProbingCompilationVideos = false;
+        }
+
+        if (errors.Count > 0 && ShowMessageAsync is not null)
+        {
+            await ShowMessageAsync.Invoke(
+                $"Certaines vidéos n'ont pas pu être chargées :\n{string.Join("\n", errors)}");
+        }
+
+        return probed;
+    }
+
     private async Task<bool> ConfirmAndAbortExportBeforeOpenAsync()
     {
         if (!Export.IsExporting)
@@ -109,6 +560,20 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Title = "VideoSplitter";
         Settings.UpdateMediaSample(null);
 
+        if (!string.IsNullOrWhiteSpace(currentPath))
+        {
+            for (int i = CompilationVideos.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(CompilationVideos[i].FilePath, currentPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    CompilationVideos.RemoveAt(i);
+                }
+            }
+
+            ReindexCompilationVideos();
+            NotifyCompilationStateChanged();
+        }
+
         if (deleteSourceFile && !string.IsNullOrWhiteSpace(currentPath) && File.Exists(currentPath))
         {
             try
@@ -130,6 +595,76 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         return null;
     }
 
+    private void SaveActiveSegmentsToCompilationItem()
+    {
+        if (!Edit.HasMedia || Player.MediaInfo is not { } activeMedia)
+        {
+            return;
+        }
+
+        for (int i = 0; i < CompilationVideos.Count; i++)
+        {
+            CompilationVideoItemViewModel item = CompilationVideos[i];
+            if (string.Equals(item.FilePath, activeMedia.Path, StringComparison.OrdinalIgnoreCase))
+            {
+                item.SavedSegments = Edit.Segments;
+                item.SavedSelectedSegmentId = Edit.SelectedSegmentId;
+                break;
+            }
+        }
+    }
+
+    private void ReindexCompilationVideos()
+    {
+        for (int i = 0; i < CompilationVideos.Count; i++)
+        {
+            CompilationVideos[i].Index = i + 1;
+        }
+    }
+
+    private void NotifyCompilationStateChanged()
+    {
+        OnPropertyChanged(nameof(HasCompilationVideos));
+        OnPropertyChanged(nameof(CanCompileVideos));
+        OnPropertyChanged(nameof(CompilationSummaryText));
+        CompileVideosCommand.NotifyCanExecuteChanged();
+        ClearCompilationVideosCommand.NotifyCanExecuteChanged();
+    }
+
+    private TimeSpan ComputeItemEffectiveDuration(CompilationVideoItemViewModel item)
+    {
+        IReadOnlyList<Segment>? segments = item.IsActive && Edit.HasMedia
+            ? Edit.Segments
+            : item.SavedSegments;
+
+        if (segments is null || segments.Count == 0)
+        {
+            return item.Duration > TimeSpan.Zero ? item.Duration : TimeSpan.Zero;
+        }
+
+        long ticks = 0;
+        for (int i = 0; i < segments.Count; i++)
+        {
+            if (segments[i].Enabled && segments[i].Duration > TimeSpan.Zero)
+            {
+                ticks += segments[i].Duration.Ticks;
+            }
+        }
+
+        return TimeSpan.FromTicks(ticks);
+    }
+
+    private static string FormatDuration(TimeSpan duration)
+    {
+        if (duration < TimeSpan.Zero)
+        {
+            duration = TimeSpan.Zero;
+        }
+
+        int totalHours = (int)duration.TotalHours;
+        return $"{totalHours:D2}:{duration.Minutes:D2}:{duration.Seconds:D2}";
+    }
+
     private void OnPlayerPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(PlayerViewModel.MediaInfo))
@@ -144,7 +679,42 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             if (Player.MediaInfo is { } openedMedia)
             {
+                CompilationVideoItemViewModel? match = null;
+                for (int i = 0; i < CompilationVideos.Count; i++)
+                {
+                    if (string.Equals(CompilationVideos[i].FilePath, openedMedia.Path, StringComparison.OrdinalIgnoreCase))
+                    {
+                        match = CompilationVideos[i];
+                        break;
+                    }
+                }
+
+                if (match is null && !_isReloadingAfterOverwrite && !_isSwappingCompilationMedia)
+                {
+                    match = new CompilationVideoItemViewModel(openedMedia, CompilationVideos.Count + 1, NotifyCompilationStateChanged);
+                    CompilationVideos.Add(match);
+                }
+                else
+                {
+                    match?.UpdateMedia(openedMedia);
+                }
+
+                for (int i = 0; i < CompilationVideos.Count; i++)
+                {
+                    CompilationVideos[i].IsActive = ReferenceEquals(CompilationVideos[i], match);
+                }
+
+                if (match is not null)
+                {
+                    SelectedCompilationVideo = match;
+                }
+
                 Edit.OnVideoOpened(openedMedia);
+                if (!_isReloadingAfterOverwrite && match?.SavedSegments is { Count: > 0 } savedSegments)
+                {
+                    Edit.RestoreSavedSegments(savedSegments, match.SavedSelectedSegmentId);
+                }
+
                 if (_isReloadingAfterOverwrite)
                 {
                     Export.UpdateCurrentMediaWithoutReset(openedMedia);
@@ -153,6 +723,17 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
                     Export.OnVideoOpened(openedMedia);
                 }
+
+                NotifyCompilationStateChanged();
+            }
+            else
+            {
+                for (int i = 0; i < CompilationVideos.Count; i++)
+                {
+                    CompilationVideos[i].IsActive = false;
+                }
+
+                NotifyCompilationStateChanged();
             }
         }
         else if (e.PropertyName is nameof(PlayerViewModel.Volume) or nameof(PlayerViewModel.IsMuted) or nameof(PlayerViewModel.Speed))
@@ -166,6 +747,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (e.PropertyName == nameof(EditViewModel.Segments))
         {
             Export.NotifySegmentsChanged();
+            OnPropertyChanged(nameof(CompilationSummaryText));
             if (!_isReloadingAfterOverwrite)
             {
                 Export.ClearTransientErrorState();
@@ -190,6 +772,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (e.PropertyName is nameof(ExportViewModel.Crf) or nameof(ExportViewModel.SelectedEncoder))
         {
             Settings.UpdateExportTuning(Export.Crf, Export.SelectedEncoder);
+        }
+        else if (e.PropertyName == nameof(ExportViewModel.IsExporting))
+        {
+            OnPropertyChanged(nameof(CanCompileVideos));
+            CompileVideosCommand.NotifyCanExecuteChanged();
         }
     }
 
@@ -219,5 +806,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Export.PropertyChanged -= OnExportPropertyChanged;
         Settings.PropertyChanged -= OnSettingsPropertyChanged;
         Player.BeforeOpenConfirmAsync = null;
+        PickVideoFilesAsync = null;
+        ShowMessageAsync = null;
     }
 }

@@ -70,6 +70,23 @@ public sealed record SingleVideoExportJob(
     bool AllowCpuFallback = false,
     bool IsSkipped = false);
 
+public sealed record CompilationClip(
+    MediaInfo Media,
+    TimeSpan Start,
+    TimeSpan End)
+{
+    public TimeSpan Duration => End > Start ? End - Start : TimeSpan.Zero;
+}
+
+public sealed record CompilationExportJob(
+    Guid JobId,
+    IReadOnlyList<CompilationClip> Clips,
+    string OutputPath,
+    EncoderKind Encoder,
+    int Crf,
+    bool AllowCpuFallback = false,
+    bool IsSkipped = false);
+
 public sealed record ExportProgress(
     Guid SegmentId,
     double Fraction,

@@ -30,6 +30,10 @@ public partial class MainWindow : Window
     private readonly VlcMediaPlayer _mediaPlayer = null!;
     private readonly IAppLogger _logger = null!;
     private SegmentRowViewModel? _mouseDownAlreadySelectedRow;
+    private CompilationVideoItemViewModel? _compilationDragCandidate;
+    private CompilationVideoItemViewModel? _compilationDraggingItem;
+    private Point _compilationDragStartPoint;
+    private bool _isDraggingCompilationItem;
     private bool _isClosingAfterExportCancel;
     private bool _isClosingPromptOpen;
     private bool _isPortraitLayout;
@@ -65,22 +69,48 @@ public partial class MainWindow : Window
 
         SegmentsListBox.AddHandler(PointerPressedEvent, OnSegmentsListPointerPressed, RoutingStrategies.Tunnel);
         SegmentsListBox.AddHandler(PointerReleasedEvent, OnSegmentsListPointerReleased, RoutingStrategies.Tunnel);
+
+        CompilationVideosListBox.AddHandler(PointerPressedEvent, OnCompilationListPointerPressed, RoutingStrategies.Tunnel);
+        CompilationVideosListBox.AddHandler(PointerMovedEvent, OnCompilationListPointerMoved, RoutingStrategies.Tunnel);
+        CompilationVideosListBox.AddHandler(PointerReleasedEvent, OnCompilationListPointerReleased, RoutingStrategies.Tunnel);
+        CompilationVideosListBox.AddHandler(PointerCaptureLostEvent, OnCompilationListPointerCaptureLost, RoutingStrategies.Tunnel);
     }
 
     private void ConfigureBridges()
     {
-        _viewModel.Player.PickVideoFileAsync = async () =>
+        _viewModel.PickVideoFilesAsync = async () =>
         {
             IReadOnlyList<IStorageFile> files = await StorageProvider.OpenFilePickerAsync(
                 new FilePickerOpenOptions
                 {
-                    Title = "Ouvrir une vidéo",
-                    AllowMultiple = false,
+                    Title = "Ouvrir une ou plusieurs vidéos",
+                    AllowMultiple = true,
                     FileTypeFilter = [VideoFileType, FilePickerFileTypes.All]
                 });
 
-            return files.Count > 0 ? files[0].TryGetLocalPath() : null;
+            var paths = new List<string>(files.Count);
+            for (int i = 0; i < files.Count; i++)
+            {
+                string? localPath = files[i].TryGetLocalPath();
+                if (!string.IsNullOrWhiteSpace(localPath))
+                {
+                    paths.Add(localPath);
+                }
+            }
+
+            return paths;
         };
+
+        _viewModel.Player.PickVideoFileAsync = async () =>
+        {
+            IReadOnlyList<string> paths = _viewModel.PickVideoFilesAsync is not null
+                ? await _viewModel.PickVideoFilesAsync.Invoke()
+                : Array.Empty<string>();
+            return paths.Count > 0 ? paths[0] : null;
+        };
+
+        _viewModel.ShowMessageAsync = message =>
+            ShowDialogMessageAsync("VideoSplitter — Information", message, isConfirmation: false);
 
         _viewModel.ConfirmAbortExportForOpenAsync = () =>
             ShowDialogMessageAsync(
@@ -294,6 +324,8 @@ public partial class MainWindow : Window
         _viewModel.Player.ErrorOccurred -= OnPlayerErrorOccurred;
         _viewModel.Player.PropertyChanged -= OnPlayerPropertyChanged;
         _viewModel.Player.PickVideoFileAsync = null;
+        _viewModel.PickVideoFilesAsync = null;
+        _viewModel.ShowMessageAsync = null;
         _viewModel.Settings.PickFolderAsync = null;
         _viewModel.ConfirmAbortExportForOpenAsync = null;
 
@@ -303,6 +335,11 @@ public partial class MainWindow : Window
 
         SegmentsListBox.RemoveHandler(PointerPressedEvent, OnSegmentsListPointerPressed);
         SegmentsListBox.RemoveHandler(PointerReleasedEvent, OnSegmentsListPointerReleased);
+
+        CompilationVideosListBox.RemoveHandler(PointerPressedEvent, OnCompilationListPointerPressed);
+        CompilationVideosListBox.RemoveHandler(PointerMovedEvent, OnCompilationListPointerMoved);
+        CompilationVideosListBox.RemoveHandler(PointerReleasedEvent, OnCompilationListPointerReleased);
+        CompilationVideosListBox.RemoveHandler(PointerCaptureLostEvent, OnCompilationListPointerCaptureLost);
 
         // Detacher le lecteur avant la liberation du conteneur DI dans App.OnDesktopExit.
         LecteurVideoView.MediaPlayer = null;
@@ -413,6 +450,7 @@ public partial class MainWindow : Window
             Grid.SetColumn(PortraitRightHostBorder, 1);
 
             DetachFromPanelParent(PlaybackControlsBorder);
+            DetachFromPanelParent(CompilationVideosBorder);
             DetachFromPanelParent(SegmentsCardBorder);
             DetachFromPanelParent(ExportOptionsBorder);
             DetachFromPanelParent(ExportProgressBorder);
@@ -424,6 +462,10 @@ public partial class MainWindow : Window
             Grid.SetColumn(PlaybackControlsBorder, 0);
             Grid.SetColumnSpan(PlaybackControlsBorder, 1);
 
+            Grid.SetRow(CompilationVideosBorder, 0);
+            Grid.SetColumn(CompilationVideosBorder, 0);
+            Grid.SetColumnSpan(CompilationVideosBorder, 1);
+
             Grid.SetRow(SegmentsCardBorder, 0);
             Grid.SetColumn(SegmentsCardBorder, 0);
 
@@ -434,13 +476,14 @@ public partial class MainWindow : Window
             Grid.SetColumn(ExportProgressBorder, 0);
 
             PortraitRightStack.Children.Add(PlaybackControlsBorder);
+            PortraitRightStack.Children.Add(CompilationVideosBorder);
             PortraitRightStack.Children.Add(SegmentsCardBorder);
             PortraitRightStack.Children.Add(ExportOptionsBorder);
             PortraitRightStack.Children.Add(ExportProgressBorder);
         }
         else
         {
-            MainWorkspaceGrid.ColumnDefinitions = ColumnDefinitions.Parse("*");
+            MainWorkspaceGrid.ColumnDefinitions = ColumnDefinitions.Parse("*,340");
             MainWorkspaceGrid.RowDefinitions = RowDefinitions.Parse("*,Auto,Auto,Auto");
 
             Grid.SetRow(VideoHostBorder, 0);
@@ -449,13 +492,18 @@ public partial class MainWindow : Window
 
             Grid.SetRow(TimelineBorder, 2);
             Grid.SetColumn(TimelineBorder, 0);
-            Grid.SetColumnSpan(TimelineBorder, 1);
+            Grid.SetColumnSpan(TimelineBorder, 2);
             TimelineBorder.BorderThickness = new Thickness(0, 0, 0, 1);
+
+            Grid.SetRow(BottomPanelsBorder, 3);
+            Grid.SetColumn(BottomPanelsBorder, 0);
+            Grid.SetColumnSpan(BottomPanelsBorder, 2);
 
             PortraitRightHostBorder.IsVisible = false;
             BottomPanelsBorder.IsVisible = true;
 
             DetachFromPanelParent(PlaybackControlsBorder);
+            DetachFromPanelParent(CompilationVideosBorder);
             DetachFromPanelParent(SegmentsCardBorder);
             DetachFromPanelParent(ExportOptionsBorder);
             DetachFromPanelParent(ExportProgressBorder);
@@ -463,9 +511,14 @@ public partial class MainWindow : Window
             ConfigurePlaybackHeaderForPortrait(false);
             ConfigurePanelCardsForPortrait(false);
 
+            Grid.SetRow(CompilationVideosBorder, 0);
+            Grid.SetColumn(CompilationVideosBorder, 1);
+            Grid.SetColumnSpan(CompilationVideosBorder, 1);
+            MainWorkspaceGrid.Children.Add(CompilationVideosBorder);
+
             Grid.SetRow(PlaybackControlsBorder, 1);
             Grid.SetColumn(PlaybackControlsBorder, 0);
-            Grid.SetColumnSpan(PlaybackControlsBorder, 1);
+            Grid.SetColumnSpan(PlaybackControlsBorder, 2);
             MainWorkspaceGrid.Children.Add(PlaybackControlsBorder);
 
             Grid.SetRow(SegmentsCardBorder, 0);
@@ -526,6 +579,13 @@ public partial class MainWindow : Window
             PlaybackControlsBorder.CornerRadius = new CornerRadius(4);
             PlaybackControlsBorder.Padding = new Thickness(10);
 
+            CompilationVideosBorder.Background = windowBg ?? surfaceBg;
+            CompilationVideosBorder.BorderBrush = borderBrush;
+            CompilationVideosBorder.BorderThickness = new Thickness(1);
+            CompilationVideosBorder.CornerRadius = new CornerRadius(4);
+            CompilationVideosBorder.Padding = new Thickness(10);
+            CompilationVideosBorder.Height = 190;
+
             SegmentsCardBorder.Background = windowBg;
             SegmentsCardBorder.BorderBrush = borderBrush;
             SegmentsCardBorder.BorderThickness = new Thickness(1);
@@ -542,6 +602,13 @@ public partial class MainWindow : Window
             PlaybackControlsBorder.BorderThickness = new Thickness(0, 0, 0, 1);
             PlaybackControlsBorder.CornerRadius = new CornerRadius(0);
             PlaybackControlsBorder.Padding = new Thickness(12, 8);
+
+            CompilationVideosBorder.Background = surfaceBg;
+            CompilationVideosBorder.BorderBrush = borderBrush;
+            CompilationVideosBorder.BorderThickness = new Thickness(1, 0, 0, 1);
+            CompilationVideosBorder.CornerRadius = new CornerRadius(0);
+            CompilationVideosBorder.Padding = new Thickness(10);
+            CompilationVideosBorder.Height = double.NaN;
 
             SegmentsCardBorder.Background = Brushes.Transparent;
             SegmentsCardBorder.BorderBrush = null;
@@ -700,6 +767,189 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnActivateCompilationVideoMenuClick(object? sender, RoutedEventArgs e)
+    {
+        if (CompilationVideosListBox.SelectedItem is CompilationVideoItemViewModel item)
+        {
+            _ = _viewModel.ActivateCompilationVideoAsync(item);
+        }
+    }
+
+    private void OnCompilationListPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        EndCompilationDrag(null);
+
+        if (!e.GetCurrentPoint(CompilationVideosListBox).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        if (e.Source is not Visual source)
+        {
+            return;
+        }
+
+        if (source.FindAncestorOfType<Button>(includeSelf: true) is not null
+            || source.FindAncestorOfType<CheckBox>(includeSelf: true) is not null)
+        {
+            return;
+        }
+
+        ListBoxItem? item = source.FindAncestorOfType<ListBoxItem>(includeSelf: true);
+        if (item is { DataContext: CompilationVideoItemViewModel videoItem })
+        {
+            _compilationDragCandidate = videoItem;
+            _compilationDragStartPoint = e.GetPosition(CompilationVideosListBox);
+        }
+    }
+
+    private void OnCompilationListPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (_compilationDragCandidate is null)
+        {
+            return;
+        }
+
+        if (!e.GetCurrentPoint(CompilationVideosListBox).Properties.IsLeftButtonPressed)
+        {
+            EndCompilationDrag(e.Pointer);
+            return;
+        }
+
+        Point pos = e.GetPosition(CompilationVideosListBox);
+        if (!_isDraggingCompilationItem)
+        {
+            if (Math.Abs(pos.Y - _compilationDragStartPoint.Y) < 6.0
+                && Math.Abs(pos.X - _compilationDragStartPoint.X) < 6.0)
+            {
+                return;
+            }
+
+            _isDraggingCompilationItem = true;
+            _compilationDraggingItem = _compilationDragCandidate;
+            _compilationDraggingItem.IsDragging = true;
+            e.Pointer.Capture(CompilationVideosListBox);
+        }
+
+        if (_compilationDraggingItem is not null)
+        {
+            int targetIndex = FindCompilationDropIndex(pos.Y);
+            if (targetIndex >= 0)
+            {
+                int currentIndex = _viewModel.CompilationVideos.IndexOf(_compilationDraggingItem);
+                if (currentIndex >= 0 && currentIndex != targetIndex)
+                {
+                    _viewModel.MoveCompilationVideo(currentIndex, targetIndex);
+                }
+            }
+
+            e.Handled = true;
+        }
+    }
+
+    private void OnCompilationListPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        CompilationVideoItemViewModel? candidate = _compilationDragCandidate;
+        bool wasDragging = _isDraggingCompilationItem;
+        EndCompilationDrag(e.Pointer);
+
+        if (candidate is null)
+        {
+            return;
+        }
+
+        if (wasDragging)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        if (e.InitialPressMouseButton == MouseButton.Left && !candidate.IsActive)
+        {
+            _ = _viewModel.ActivateCompilationVideoAsync(candidate);
+        }
+    }
+
+    private void OnCompilationListPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
+    {
+        EndCompilationDrag(null);
+    }
+
+    private void EndCompilationDrag(IPointer? pointer)
+    {
+        if (_compilationDraggingItem is not null)
+        {
+            _compilationDraggingItem.IsDragging = false;
+        }
+
+        _compilationDraggingItem = null;
+        _compilationDragCandidate = null;
+        _isDraggingCompilationItem = false;
+
+        if (pointer is not null && Equals(pointer.Captured, CompilationVideosListBox))
+        {
+            pointer.Capture(null);
+        }
+    }
+
+    private int FindCompilationDropIndex(double pointerY)
+    {
+        int count = _viewModel.CompilationVideos.Count;
+        if (count == 0)
+        {
+            return -1;
+        }
+
+        int firstRealizedIndex = -1;
+        double firstTop = double.MaxValue;
+        int lastRealizedIndex = -1;
+        double lastBottom = double.MinValue;
+
+        for (int i = 0; i < count; i++)
+        {
+            Control? container = CompilationVideosListBox.ContainerFromIndex(i);
+            if (container is null)
+            {
+                continue;
+            }
+
+            Point? origin = container.TranslatePoint(new Point(0, 0), CompilationVideosListBox);
+            if (origin is not Point topLeft)
+            {
+                continue;
+            }
+
+            double top = topLeft.Y;
+            double bottom = top + container.Bounds.Height;
+
+            if (firstRealizedIndex < 0)
+            {
+                firstRealizedIndex = i;
+                firstTop = top;
+            }
+
+            lastRealizedIndex = i;
+            lastBottom = bottom;
+
+            if (pointerY >= top && pointerY <= bottom)
+            {
+                return i;
+            }
+        }
+
+        if (firstRealizedIndex >= 0 && pointerY < firstTop)
+        {
+            return firstRealizedIndex;
+        }
+
+        if (lastRealizedIndex >= 0 && pointerY > lastBottom)
+        {
+            return lastRealizedIndex;
+        }
+
+        return -1;
+    }
+
     private void OnWindowDragOver(object? sender, DragEventArgs e)
     {
         if (!e.DataTransfer.Contains(DataFormat.File))
@@ -707,7 +957,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        e.DragEffects = TryGetDroppedVideoPath(e, out _)
+        e.DragEffects = TryGetDroppedVideoPaths(e).Count > 0
             ? DragDropEffects.Copy
             : DragDropEffects.None;
         e.Handled = true;
@@ -721,31 +971,55 @@ public partial class MainWindow : Window
         }
 
         e.Handled = true;
-        if (TryGetDroppedVideoPath(e, out string? path) && path is not null)
+        List<string> paths = TryGetDroppedVideoPaths(e);
+        if (paths.Count > 0)
         {
-            Dispatcher.UIThread.Post(() => _ = OpenDroppedVideoAsync(path));
+            bool appendToCompilation = IsDropInsideControl(e, CompilationVideosBorder);
+            Dispatcher.UIThread.Post(() => _ = OpenDroppedVideosAsync(paths, appendToCompilation));
         }
     }
 
-    private async Task OpenDroppedVideoAsync(string path)
+    private async Task OpenDroppedVideosAsync(IReadOnlyList<string> paths, bool appendToCompilation)
     {
         Activate();
         Focus();
-        await _viewModel.Player.OpenAsync(path);
+
+        if (appendToCompilation)
+        {
+            await _viewModel.AddCompilationVideoPathsAsync(paths);
+        }
+        else
+        {
+            await _viewModel.OpenVideoPathsAsync(paths);
+        }
     }
 
-    private static bool TryGetDroppedVideoPath(DragEventArgs e, out string? videoPath)
+    private static bool IsDropInsideControl(DragEventArgs e, Control control)
     {
-        videoPath = null;
-        if (!e.DataTransfer.Contains(DataFormat.File))
+        if (!control.IsVisible)
         {
             return false;
+        }
+
+        Point pos = e.GetPosition(control);
+        return pos.X >= 0
+               && pos.Y >= 0
+               && pos.X <= control.Bounds.Width
+               && pos.Y <= control.Bounds.Height;
+    }
+
+    private static List<string> TryGetDroppedVideoPaths(DragEventArgs e)
+    {
+        var paths = new List<string>();
+        if (!e.DataTransfer.Contains(DataFormat.File))
+        {
+            return paths;
         }
 
         IEnumerable<IStorageItem>? items = e.DataTransfer.TryGetFiles();
         if (items is null)
         {
-            return false;
+            return paths;
         }
 
         foreach (IStorageItem item in items)
@@ -755,14 +1029,11 @@ public partial class MainWindow : Window
                 && File.Exists(candidate)
                 && PlayerViewModel.IsSupportedVideoFile(candidate))
             {
-                videoPath = candidate;
-                return true;
+                paths.Add(candidate);
             }
-
-            break;
         }
 
-        return false;
+        return paths;
     }
 
     private void OnWindowTunnelKeyDown(object? sender, KeyEventArgs e)

@@ -137,6 +137,26 @@
                 </StackPanel>
             </Border>
 
+            <!-- Compilation multi-videos -->
+            <Border x:Name="CompilationSectionBorder"
+                    Background="{StaticResource WindowBackgroundBrush}"
+                    BorderBrush="{StaticResource BorderBrush}"
+                    BorderThickness="1"
+                    CornerRadius="4"
+                    Padding="10">
+                <StackPanel Spacing="5">
+                    <TextBlock Text="COMPILATION MULTI-VIDÉOS" Classes="section-title" />
+
+                    <CheckBox Content="Supprimer les vidéos de compilation après enregistrement"
+                              IsChecked="{Binding DeleteCompilationVideosAfterSave, Mode=TwoWay}"
+                              Focusable="False" />
+                    <TextBlock Text="Supprime du disque les vidéos sources incluses dans la compilation une fois la vidéo compilée enregistrée avec succès."
+                               Classes="muted"
+                               Margin="24,-2,0,0"
+                               TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+
             <!-- Interface lecteur -->
             <Border Background="{StaticResource WindowBackgroundBrush}"
                     BorderBrush="{StaticResource BorderBrush}"
