@@ -12,6 +12,7 @@ public sealed partial class CompilationVideoItemViewModel : ObservableObject
     public MediaInfo Media { get; private set; }
     public string FilePath => Media.Path;
     public string FileName => Path.GetFileName(Media.Path);
+    public long FileSizeBytes { get; private set; }
     public string ResolutionText => Media.Width > 0 && Media.Height > 0
         ? $"{Media.Width}x{Media.Height}"
         : "Format inconnu";
@@ -53,14 +54,17 @@ public sealed partial class CompilationVideoItemViewModel : ObservableObject
         Media = media;
         _index = index;
         _onIncludedChanged = onIncludedChanged;
+        FileSizeBytes = TryGetFileSizeBytes(media.Path);
         RefreshSegmentSummary(null);
     }
 
     public void UpdateMedia(MediaInfo media)
     {
         Media = media;
+        FileSizeBytes = TryGetFileSizeBytes(media.Path);
         OnPropertyChanged(nameof(FilePath));
         OnPropertyChanged(nameof(FileName));
+        OnPropertyChanged(nameof(FileSizeBytes));
         OnPropertyChanged(nameof(ResolutionText));
         OnPropertyChanged(nameof(MetadataText));
         OnPropertyChanged(nameof(Duration));
@@ -148,5 +152,23 @@ public sealed partial class CompilationVideoItemViewModel : ObservableObject
 
         int totalHours = (int)duration.TotalHours;
         return $"{totalHours:D2}:{duration.Minutes:D2}:{duration.Seconds:D2}";
+    }
+
+    private static long TryGetFileSizeBytes(string path)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return 0L;
+            }
+
+            var info = new FileInfo(path);
+            return info.Exists ? Math.Max(0L, info.Length) : 0L;
+        }
+        catch
+        {
+            return 0L;
+        }
     }
 }

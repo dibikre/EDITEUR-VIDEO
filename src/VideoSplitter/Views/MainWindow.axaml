@@ -84,6 +84,11 @@
                     <TextBlock Text="{Binding Player.ThumbnailStatus}"
                                Classes="muted"
                                Margin="0,0,14,0" />
+                    <TextBlock Text="{Binding CompilationTotalSizeText}"
+                               Classes="muted"
+                               Margin="0,0,14,0"
+                               IsVisible="{Binding HasCompilationVideos}"
+                               ToolTip.Tip="Taille totale des vidéos chargées" />
                     <TextBlock Text="{Binding Player.MediaSummary}"
                                Classes="muted" />
                     <Button x:Name="SettingsButton"

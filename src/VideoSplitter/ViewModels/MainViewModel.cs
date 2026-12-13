@@ -107,6 +107,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public string CompilationTotalSizeText
+    {
+        get
+        {
+            if (CompilationVideos.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            long totalBytes = 0;
+            for (int i = 0; i < CompilationVideos.Count; i++)
+            {
+                totalBytes += CompilationVideos[i].FileSizeBytes;
+            }
+
+            return $"Total : {FormatTotalSize(totalBytes)}";
+        }
+    }
+
     public MainViewModel(
         PlayerViewModel player,
         TimelineViewModel timeline,
@@ -697,6 +716,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(HasCompilationVideos));
         OnPropertyChanged(nameof(CanCompileVideos));
         OnPropertyChanged(nameof(CompilationSummaryText));
+        OnPropertyChanged(nameof(CompilationTotalSizeText));
         CompileVideosCommand.NotifyCanExecuteChanged();
         ClearCompilationVideosCommand.NotifyCanExecuteChanged();
         SyncThumbnailPreloadQueue();
@@ -711,6 +731,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
 
         _thumbnailPreloadService.UpdateCompilationQueue(queue, Player.MediaInfo?.Path);
+    }
+
+    private static string FormatTotalSize(long bytes)
+    {
+        double mb = Math.Max(0L, bytes) / (1024.0 * 1024.0);
+        return mb >= 1024.0
+            ? $"{mb / 1024.0:F2} GB"
+            : $"{mb:F1} MB";
     }
 
     private static string FormatDuration(TimeSpan duration)
