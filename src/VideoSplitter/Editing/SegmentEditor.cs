@@ -23,7 +23,7 @@ public static class SegmentEditor
 
         Segment[] result =
         [
-            new Segment(Guid.NewGuid(), TimeSpan.Zero, duration, true, "Segment 1")
+            new Segment(Guid.NewGuid(), TimeSpan.Zero, duration, false, "Segment 1")
         ];
         AssertInvariants(result);
         return result;
@@ -163,8 +163,9 @@ public static class SegmentEditor
                 return Fail(list, "Impossible de rogner le debut ici : segment trop court (< 0,1 s).");
             }
 
+            bool enableRight = first.Enabled || (list.Count == 1 && !first.Enabled);
             Segment leftDisabled = first with { End = t, Enabled = false };
-            var rightKept = new Segment(Guid.NewGuid(), t, first.End, first.Enabled, $"Segment {nextSegmentNumber}");
+            var rightKept = new Segment(Guid.NewGuid(), t, first.End, enableRight, $"Segment {nextSegmentNumber}");
 
             var next = new Segment[list.Count + 1];
             next[0] = leftDisabled;
@@ -204,7 +205,8 @@ public static class SegmentEditor
                 return Fail(list, "Impossible de rogner la fin ici : segment trop court (< 0,1 s).");
             }
 
-            Segment leftKept = last with { End = t };
+            bool enableLeft = last.Enabled || (list.Count == 1 && !last.Enabled);
+            Segment leftKept = last with { End = t, Enabled = enableLeft };
             var rightDisabled = new Segment(Guid.NewGuid(), t, last.End, false, $"Segment {nextSegmentNumber}");
 
             var next = new Segment[list.Count + 1];
@@ -294,13 +296,15 @@ public static class SegmentEditor
         }
 
         bool isInitialFullSegment = list.Count == 1
-            && list[0].Enabled
             && list[0].Start == TimeSpan.Zero
             && list[0].End == totalEnd;
 
         if (isInitialFullSegment && effectiveStart == TimeSpan.Zero && effectiveEnd == totalEnd)
         {
-            return new SegmentEditResult(true, list, CreatedSegmentId: list[0].Id);
+            IReadOnlyList<Segment> fullResult = list[0].Enabled
+                ? list
+                : [list[0] with { Enabled = true }];
+            return new SegmentEditResult(true, fullResult, CreatedSegmentId: list[0].Id);
         }
 
         var nextList = new List<Segment>(list.Count + 2);

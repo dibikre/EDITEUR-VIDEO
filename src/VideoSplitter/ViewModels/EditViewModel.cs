@@ -136,7 +136,7 @@ public sealed partial class EditViewModel : ObservableObject, IDisposable
 
         Segments = initial;
         SelectedMarkerIndex = null;
-        SelectedSegmentId = initial.Count > 0 ? initial[0].Id : null;
+        SelectedSegmentId = null;
 
         SyncSegmentRows();
         UpdateCountersAndCommandStates();
@@ -164,7 +164,9 @@ public sealed partial class EditViewModel : ObservableObject, IDisposable
 
         Segments = savedSegments;
         SelectedMarkerIndex = null;
-        SelectedSegmentId = ResolveSelectionAfterRestore(savedSegments, selectedSegmentId);
+        SelectedSegmentId = selectedSegmentId is Guid pref && FindSegmentIndex(savedSegments, pref) >= 0
+            ? pref
+            : null;
 
         SyncSegmentRows();
         UpdateCountersAndCommandStates();

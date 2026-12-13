@@ -716,7 +716,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         IReadOnlyList<CompilationClip> clips,
         bool deleteCompilationVideosAfterSave,
         Func<IReadOnlyList<string>, Task>? prepareDeleteSourcesAsync = null,
-        Func<IReadOnlyList<string>, string?, Task>? onSourcesDeletedAsync = null)
+        Func<IReadOnlyList<string>, string?, Task>? onSourcesDeletedAsync = null,
+        Func<Task>? onCompilationSucceededAsync = null)
     {
         if (IsExporting || clips.Count == 0)
         {
@@ -790,7 +791,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
             job,
             deleteCompilationVideosAfterSave,
             prepareDeleteSourcesAsync,
-            onSourcesDeletedAsync);
+            onSourcesDeletedAsync,
+            onCompilationSucceededAsync);
         _activeExportTask = runTask;
         await runTask;
     }
@@ -799,7 +801,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         CompilationExportJob job,
         bool deleteCompilationVideosAfterSave,
         Func<IReadOnlyList<string>, Task>? prepareDeleteSourcesAsync,
-        Func<IReadOnlyList<string>, string?, Task>? onSourcesDeletedAsync)
+        Func<IReadOnlyList<string>, string?, Task>? onSourcesDeletedAsync,
+        Func<Task>? onCompilationSucceededAsync)
     {
         string displayFileName = Path.GetFileName(job.OutputPath);
 
@@ -998,6 +1001,11 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
                             $"La compilation a été enregistrée, mais certaines vidéos sources n'ont pas pu être supprimées (verrouillées ou protégées) :\n{string.Join("\n", failedPaths)}");
                     }
                 }
+            }
+
+            if (onCompilationSucceededAsync is not null && !_disposed)
+            {
+                await onCompilationSucceededAsync.Invoke();
             }
 
             if (!_disposed && File.Exists(compiledFinalPath))

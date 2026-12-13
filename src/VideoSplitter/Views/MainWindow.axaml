@@ -352,6 +352,8 @@
 
                                         <CheckBox Grid.Column="1"
                                                   IsChecked="{Binding IsIncluded, Mode=TwoWay}"
+                                                  IsEnabled="{Binding HasExtractedSegments}"
+                                                  ToolTip.Tip="Inclure dans la compilation (nécessite au moins un segment extrait)"
                                                   HorizontalAlignment="Center"
                                                   VerticalAlignment="Center"
                                                   MinHeight="18"
@@ -452,7 +454,7 @@
                                 Command="{Binding CompileVideosCommand}"
                                 HorizontalAlignment="Stretch"
                                 Focusable="False"
-                                ToolTip.Tip="Assembler dans l'ordre les segments inclus (ou la vidéo entière si aucun segment n'a été découpé) en une seule vidéo MP4" />
+                                ToolTip.Tip="Assembler dans l'ordre les segments extraits inclus en une seule vidéo MP4 (les vidéos sans segment extrait sont retirées de la liste après compilation)" />
                         <TextBlock Text="Suppression auto des sources après enregistrement activée"
                                    Foreground="{StaticResource WarningBrush}"
                                    FontSize="10.5"

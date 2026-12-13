@@ -31,14 +31,19 @@ public sealed partial class CompilationVideoItemViewModel : ObservableObject
     public string ActiveBadgeText => IsActive ? "LECTURE" : string.Empty;
 
     [ObservableProperty]
-    private bool _isIncluded = true;
+    private bool _isIncluded;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(RowOpacity))]
     private bool _isDragging;
 
     [ObservableProperty]
-    private string _segmentSummaryText = "00:00:00";
+    private string _segmentSummaryText = "Aucun segment extrait";
+
+    [ObservableProperty]
+    private bool _hasExtractedSegments;
+
+    private int _previousClipCount;
 
     public double RowOpacity => IsDragging ? 0.45 : 1.0;
 
@@ -71,24 +76,35 @@ public sealed partial class CompilationVideoItemViewModel : ObservableObject
 
     public void RefreshSegmentSummary(IReadOnlyList<Segment>? segments)
     {
-        (int clipCount, TimeSpan totalDuration, bool isCustomized) = AnalyzeSegments(segments);
-        if (!isCustomized)
+        (int clipCount, TimeSpan totalDuration, _) = AnalyzeSegments(segments);
+        bool hadExtracted = _previousClipCount > 0;
+        bool hasExtracted = clipCount > 0;
+        _previousClipCount = clipCount;
+        HasExtractedSegments = hasExtracted;
+
+        if (!hasExtracted)
         {
-            SegmentSummaryText = FormatDuration(totalDuration);
+            SegmentSummaryText = "Aucun segment extrait";
+            if (IsIncluded)
+            {
+                IsIncluded = false;
+            }
             return;
         }
 
-        SegmentSummaryText = clipCount == 0
-            ? "0 seg. (exclu)"
-            : $"{clipCount} seg. · {FormatDuration(totalDuration)}";
+        if (!hadExtracted && !IsIncluded)
+        {
+            IsIncluded = true;
+        }
+
+        SegmentSummaryText = $"{clipCount} seg. · {FormatDuration(totalDuration)}";
     }
 
     public (int ClipCount, TimeSpan Duration, bool IsCustomized) AnalyzeSegments(IReadOnlyList<Segment>? segments)
     {
         if (segments is null || segments.Count == 0)
         {
-            TimeSpan full = Duration > TimeSpan.Zero ? Duration : TimeSpan.Zero;
-            return (full > TimeSpan.Zero ? 1 : 0, full, false);
+            return (0, TimeSpan.Zero, false);
         }
 
         int enabledCount = 0;
@@ -114,6 +130,12 @@ public sealed partial class CompilationVideoItemViewModel : ObservableObject
 
     partial void OnIsIncludedChanged(bool value)
     {
+        if (value && !HasExtractedSegments)
+        {
+            IsIncluded = false;
+            return;
+        }
+
         _onIncludedChanged?.Invoke();
     }
 
