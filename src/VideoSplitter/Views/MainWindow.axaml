@@ -89,6 +89,11 @@
                                Margin="0,0,14,0"
                                IsVisible="{Binding HasCompilationVideos}"
                                ToolTip.Tip="Taille totale des vidéos chargées" />
+                    <TextBlock Text="{Binding CompilationTotalDurationText}"
+                               Classes="muted"
+                               Margin="0,0,14,0"
+                               IsVisible="{Binding HasCompilationVideos}"
+                               ToolTip.Tip="Durée totale des vidéos chargées" />
                     <TextBlock Text="{Binding Player.MediaSummary}"
                                Classes="muted" />
                     <Button x:Name="SettingsButton"

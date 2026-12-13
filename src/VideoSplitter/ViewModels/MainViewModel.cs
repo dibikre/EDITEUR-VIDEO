@@ -126,6 +126,29 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public string CompilationTotalDurationText
+    {
+        get
+        {
+            if (CompilationVideos.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            long totalTicks = 0;
+            for (int i = 0; i < CompilationVideos.Count; i++)
+            {
+                TimeSpan duration = CompilationVideos[i].Duration;
+                if (duration > TimeSpan.Zero)
+                {
+                    totalTicks += duration.Ticks;
+                }
+            }
+
+            return $"Durée : {FormatDuration(TimeSpan.FromTicks(totalTicks))}";
+        }
+    }
+
     public MainViewModel(
         PlayerViewModel player,
         TimelineViewModel timeline,
@@ -717,6 +740,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CanCompileVideos));
         OnPropertyChanged(nameof(CompilationSummaryText));
         OnPropertyChanged(nameof(CompilationTotalSizeText));
+        OnPropertyChanged(nameof(CompilationTotalDurationText));
         CompileVideosCommand.NotifyCanExecuteChanged();
         ClearCompilationVideosCommand.NotifyCanExecuteChanged();
         SyncThumbnailPreloadQueue();
