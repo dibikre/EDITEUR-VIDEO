@@ -1428,9 +1428,11 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         }
 
         string fileName = Path.GetFileName(targetPath);
+        string? sizeText = TryGetFormattedOutputSize(targetPath);
+        string sizeLine = sizeText is not null ? $"\nTaille : {sizeText}" : string.Empty;
         string promptMessage = exportedFileCount <= 1
-            ? $"Traitement terminé :\n{fileName}\n\nVoulez-vous ouvrir la vidéo dans le lecteur externe par défaut de Windows ?"
-            : $"Traitement terminé ({exportedFileCount} vidéos exportées).\n\nVoulez-vous ouvrir « {fileName} » dans le lecteur externe par défaut de Windows ?";
+            ? $"Traitement terminé :\n{fileName}{sizeLine}\n\nVoulez-vous ouvrir la vidéo dans le lecteur externe par défaut de Windows ?"
+            : $"Traitement terminé ({exportedFileCount} vidéos exportées).{sizeLine}\n\nVoulez-vous ouvrir « {fileName} » dans le lecteur externe par défaut de Windows ?";
 
         bool openExternal = await _externalPlaybackPrompt.Invoke(promptMessage);
         if (!openExternal || _disposed)
@@ -1931,6 +1933,27 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         return mb >= 1024.0
             ? $"{mb / 1024.0:F2} Go"
             : $"{mb:F1} Mo";
+    }
+
+    private static string? TryGetFormattedOutputSize(string filePath)
+    {
+        try
+        {
+            var info = new FileInfo(filePath);
+            if (!info.Exists)
+            {
+                return null;
+            }
+
+            double mb = Math.Max(0L, info.Length) / (1024.0 * 1024.0);
+            return mb >= 1024.0
+                ? $"{mb / 1024.0:F2} GB"
+                : $"{mb:F1} MB";
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     public void Dispose()
