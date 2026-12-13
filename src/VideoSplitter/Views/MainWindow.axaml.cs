@@ -85,6 +85,7 @@ public partial class MainWindow : Window
         SegmentsListBox.AddHandler(PointerPressedEvent, OnSegmentsListPointerPressed, RoutingStrategies.Tunnel);
         SegmentsListBox.AddHandler(PointerReleasedEvent, OnSegmentsListPointerReleased, RoutingStrategies.Tunnel);
 
+        CompilationVideosListBox.SelectionChanged += OnCompilationListSelectionChanged;
         CompilationVideosListBox.AddHandler(PointerPressedEvent, OnCompilationListPointerPressed, RoutingStrategies.Tunnel);
         CompilationVideosListBox.AddHandler(PointerMovedEvent, OnCompilationListPointerMoved, RoutingStrategies.Tunnel);
         CompilationVideosListBox.AddHandler(PointerReleasedEvent, OnCompilationListPointerReleased, RoutingStrategies.Tunnel);
@@ -361,6 +362,7 @@ public partial class MainWindow : Window
         SegmentsListBox.RemoveHandler(PointerPressedEvent, OnSegmentsListPointerPressed);
         SegmentsListBox.RemoveHandler(PointerReleasedEvent, OnSegmentsListPointerReleased);
 
+        CompilationVideosListBox.SelectionChanged -= OnCompilationListSelectionChanged;
         CompilationVideosListBox.RemoveHandler(PointerPressedEvent, OnCompilationListPointerPressed);
         CompilationVideosListBox.RemoveHandler(PointerMovedEvent, OnCompilationListPointerMoved);
         CompilationVideosListBox.RemoveHandler(PointerReleasedEvent, OnCompilationListPointerReleased);
@@ -1110,10 +1112,64 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (e.InitialPressMouseButton == MouseButton.Left && !candidate.IsActive)
+        if (e.InitialPressMouseButton == MouseButton.Left)
         {
-            _ = _viewModel.ActivateCompilationVideoAsync(candidate);
+            if (!candidate.IsActive)
+            {
+                _ = _viewModel.ActivateCompilationVideoAsync(candidate);
+            }
+
+            Dispatcher.UIThread.Post(
+                () => EnsureNextCompilationItemVisible(candidate),
+                DispatcherPriority.Loaded);
         }
+    }
+
+    private void OnCompilationListSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_isDraggingCompilationItem)
+        {
+            return;
+        }
+
+        if (CompilationVideosListBox.SelectedItem is CompilationVideoItemViewModel item)
+        {
+            Dispatcher.UIThread.Post(
+                () => EnsureNextCompilationItemVisible(item),
+                DispatcherPriority.Loaded);
+        }
+    }
+
+    private void EnsureNextCompilationItemVisible(CompilationVideoItemViewModel item)
+    {
+        if (_isDraggingCompilationItem || !IsVisible)
+        {
+            return;
+        }
+
+        int index = _viewModel.CompilationVideos.IndexOf(item);
+        if (index < 0 || index >= _viewModel.CompilationVideos.Count - 1)
+        {
+            return;
+        }
+
+        ScrollViewer? scrollViewer = CompilationVideosListBox.FindDescendantOfType<ScrollViewer>();
+        double viewportHeight = scrollViewer is not null && scrollViewer.Viewport.Height > 0
+            ? scrollViewer.Viewport.Height
+            : CompilationVideosListBox.Bounds.Height;
+        if (viewportHeight <= 0)
+        {
+            return;
+        }
+
+        Control? clickedContainer = CompilationVideosListBox.ContainerFromIndex(index);
+        double clickedHeight = clickedContainer?.Bounds.Height ?? 0;
+        if (clickedHeight > 0 && clickedHeight * 2 > viewportHeight)
+        {
+            return;
+        }
+
+        CompilationVideosListBox.ScrollIntoView(index + 1);
     }
 
     private void OnCompilationListPointerCaptureLost(object? sender, PointerCaptureLostEventArgs e)
