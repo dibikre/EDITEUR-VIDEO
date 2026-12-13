@@ -717,7 +717,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         bool deleteCompilationVideosAfterSave,
         Func<IReadOnlyList<string>, Task>? prepareDeleteSourcesAsync = null,
         Func<IReadOnlyList<string>, string?, Task>? onSourcesDeletedAsync = null,
-        Func<Task>? onCompilationSucceededAsync = null)
+        Func<Task>? onCompilationSucceededAsync = null,
+        IReadOnlyList<string>? extraSourcePathsToDelete = null)
     {
         if (IsExporting || clips.Count == 0)
         {
@@ -792,7 +793,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
             deleteCompilationVideosAfterSave,
             prepareDeleteSourcesAsync,
             onSourcesDeletedAsync,
-            onCompilationSucceededAsync);
+            onCompilationSucceededAsync,
+            extraSourcePathsToDelete);
         _activeExportTask = runTask;
         await runTask;
     }
@@ -802,7 +804,8 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         bool deleteCompilationVideosAfterSave,
         Func<IReadOnlyList<string>, Task>? prepareDeleteSourcesAsync,
         Func<IReadOnlyList<string>, string?, Task>? onSourcesDeletedAsync,
-        Func<Task>? onCompilationSucceededAsync)
+        Func<Task>? onCompilationSucceededAsync,
+        IReadOnlyList<string>? extraSourcePathsToDelete)
     {
         string displayFileName = Path.GetFileName(job.OutputPath);
 
@@ -959,6 +962,18 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
                     if (!string.IsNullOrWhiteSpace(src) && seen.Add(src) && File.Exists(src))
                     {
                         distinctPaths.Add(src);
+                    }
+                }
+
+                if (extraSourcePathsToDelete is not null)
+                {
+                    for (int i = 0; i < extraSourcePathsToDelete.Count; i++)
+                    {
+                        string extraSrc = extraSourcePathsToDelete[i];
+                        if (!string.IsNullOrWhiteSpace(extraSrc) && seen.Add(extraSrc) && File.Exists(extraSrc))
+                        {
+                            distinctPaths.Add(extraSrc);
+                        }
                     }
                 }
 

@@ -150,7 +150,7 @@
                     <CheckBox Content="Supprimer les vidéos de compilation après enregistrement"
                               IsChecked="{Binding DeleteCompilationVideosAfterSave, Mode=TwoWay}"
                               Focusable="False" />
-                    <TextBlock Text="Supprime du disque les vidéos sources incluses dans la compilation une fois la vidéo compilée enregistrée avec succès."
+                    <TextBlock Text="Supprime du disque les vidéos sources de la liste (compilées ou sans segment extrait) une fois la vidéo compilée enregistrée avec succès."
                                Classes="muted"
                                Margin="24,-2,0,0"
                                TextWrapping="Wrap" />

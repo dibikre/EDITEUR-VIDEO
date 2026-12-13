@@ -402,17 +402,28 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SaveActiveSegmentsToCompilationItem();
 
         var clips = new List<CompilationClip>();
+        var pathsWithoutExtractedSegments = new List<string>();
         for (int i = 0; i < CompilationVideos.Count; i++)
         {
             CompilationVideoItemViewModel item = CompilationVideos[i];
+            IReadOnlyList<Segment>? sourceSegments = item.IsActive && Edit.HasMedia
+                ? Edit.Segments
+                : item.SavedSegments;
+
+            (int clipCount, _, _) = item.AnalyzeSegments(sourceSegments);
+            if (clipCount == 0)
+            {
+                if (!string.IsNullOrWhiteSpace(item.FilePath))
+                {
+                    pathsWithoutExtractedSegments.Add(item.FilePath);
+                }
+                continue;
+            }
+
             if (!item.IsIncluded)
             {
                 continue;
             }
-
-            IReadOnlyList<Segment>? sourceSegments = item.IsActive && Edit.HasMedia
-                ? Edit.Segments
-                : item.SavedSegments;
 
             if (sourceSegments is { Count: > 0 })
             {
@@ -467,7 +478,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 NotifyCompilationStateChanged();
                 return Task.CompletedTask;
             },
-            onCompilationSucceededAsync: RemoveVideosWithoutExtractedSegmentsAsync);
+            onCompilationSucceededAsync: RemoveVideosWithoutExtractedSegmentsAsync,
+            extraSourcePathsToDelete: pathsWithoutExtractedSegments);
     }
 
     private async Task RemoveVideosWithoutExtractedSegmentsAsync()
@@ -482,6 +494,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             (int clipCount, _, _) = item.AnalyzeSegments(segments);
             if (clipCount == 0)
             {
+                if (Settings.DeleteCompilationVideosAfterSave && File.Exists(item.FilePath))
+                {
+                    continue;
+                }
+
                 if (item.IsActive)
                 {
                     removedActive = true;

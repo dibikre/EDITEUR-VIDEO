@@ -454,7 +454,7 @@
                                 Command="{Binding CompileVideosCommand}"
                                 HorizontalAlignment="Stretch"
                                 Focusable="False"
-                                ToolTip.Tip="Assembler dans l'ordre les segments extraits inclus en une seule vidéo MP4 (les vidéos sans segment extrait sont retirées de la liste après compilation)" />
+                                ToolTip.Tip="Assembler dans l'ordre les segments extraits inclus en une seule vidéo MP4 (les vidéos sans segment extrait sont retirées de la liste après compilation, et supprimées du disque si la suppression auto est activée)" />
                         <TextBlock Text="Suppression auto des sources après enregistrement activée"
                                    Foreground="{StaticResource WarningBrush}"
                                    FontSize="10.5"
