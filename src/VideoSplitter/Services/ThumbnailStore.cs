@@ -12,10 +12,13 @@ public sealed class ThumbnailStore : IThumbnailProvider
     private readonly IThumbnailService _thumbnailService;
     private readonly IAppLogger _logger;
     private readonly object _sheetsLock = new();
+    private readonly SemaphoreSlim _decodeSemaphore = new(1, 1);
 
     private SpriteSet _layout;
     private Bitmap?[] _sheets;
+    private long[] _sheetBytes;
     private int _loadedSheetCount;
+    private long _totalMemoryBytes;
     private int _sheetGeneration;
     private int _lastIndex = -1;
     private CroppedBitmap? _lastCrop;
@@ -23,6 +26,17 @@ public sealed class ThumbnailStore : IThumbnailProvider
 
     public SpriteSet Layout => Volatile.Read(ref _layout);
     public bool IsReady => Volatile.Read(ref _loadedSheetCount) > 0;
+    public int LoadedSheetCount => Volatile.Read(ref _loadedSheetCount);
+    public long EstimatedMemoryBytes => Volatile.Read(ref _totalMemoryBytes);
+
+    public bool AreAllSheetsLoaded
+    {
+        get
+        {
+            SpriteSet layout = Layout;
+            return !_disposed && layout.SheetCount > 0 && Volatile.Read(ref _loadedSheetCount) >= layout.SheetCount;
+        }
+    }
 
     public event EventHandler? ThumbnailsChanged;
 
@@ -31,7 +45,9 @@ public sealed class ThumbnailStore : IThumbnailProvider
         _layout = layout;
         _thumbnailService = thumbnailService;
         _logger = logger;
-        _sheets = new Bitmap?[Math.Max(1, layout.SheetCount)];
+        int initialCount = Math.Max(1, layout.SheetCount);
+        _sheets = new Bitmap?[initialCount];
+        _sheetBytes = new long[initialCount];
 
         _thumbnailService.SheetReady += OnSheetReady;
         _thumbnailService.SheetsReset += OnSheetsReset;
@@ -39,13 +55,23 @@ public sealed class ThumbnailStore : IThumbnailProvider
 
     public void UpdateLayout(SpriteSet finalLayout, bool reloadMissingOrUpdated = true)
     {
-        if (_disposed)
+        _ = UpdateLayoutAsync(finalLayout, reloadMissingOrUpdated, isBackground: false, CancellationToken.None);
+    }
+
+    public async Task UpdateLayoutAsync(
+        SpriteSet finalLayout,
+        bool reloadMissingOrUpdated = true,
+        bool isBackground = false,
+        CancellationToken ct = default)
+    {
+        if (_disposed || ct.IsCancellationRequested)
         {
             return;
         }
 
         int newLength = Math.Max(1, finalLayout.SheetCount);
         List<Bitmap>? toDispose = null;
+        int gen;
 
         lock (_sheetsLock)
         {
@@ -59,10 +85,12 @@ public sealed class ThumbnailStore : IThumbnailProvider
             if (_sheets.Length != newLength)
             {
                 var resized = new Bitmap?[newLength];
+                var resizedBytes = new long[newLength];
                 int copyLen = Math.Min(_sheets.Length, newLength);
                 for (int i = 0; i < copyLen; i++)
                 {
                     resized[i] = _sheets[i];
+                    resizedBytes[i] = _sheetBytes[i];
                 }
 
                 for (int i = newLength; i < _sheets.Length; i++)
@@ -75,46 +103,53 @@ public sealed class ThumbnailStore : IThumbnailProvider
                 }
 
                 _sheets = resized;
+                _sheetBytes = resizedBytes;
+
                 int loaded = 0;
+                long totalBytes = 0;
                 for (int i = 0; i < _sheets.Length; i++)
                 {
                     if (_sheets[i] is not null)
                     {
                         loaded++;
+                        totalBytes += _sheetBytes[i];
                     }
                 }
 
                 Volatile.Write(ref _loadedSheetCount, loaded);
+                Volatile.Write(ref _totalMemoryBytes, totalBytes);
             }
 
             _lastIndex = -1;
             _lastCrop = null;
+            gen = Volatile.Read(ref _sheetGeneration);
         }
 
         DisposeOnUiThread(toDispose);
+        RaiseThumbnailsChanged();
 
         if (reloadMissingOrUpdated)
         {
-            int gen = Volatile.Read(ref _sheetGeneration);
             for (int i = 0; i < newLength; i++)
             {
+                if (_disposed || ct.IsCancellationRequested)
+                {
+                    break;
+                }
+
                 int idx = i;
-                _ = Task.Run(() => LoadSheet(idx, forceReload: false, expectedGeneration: gen));
+                await LoadSheetAsync(idx, forceReload: false, expectedGeneration: gen, ct).ConfigureAwait(false);
+                if (isBackground && i + 1 < newLength)
+                {
+                    await Task.Yield();
+                }
             }
         }
-
-        Dispatcher.UIThread.Post(() =>
-        {
-            if (!_disposed)
-            {
-                ThumbnailsChanged?.Invoke(this, EventArgs.Empty);
-            }
-        });
     }
 
-    private void OnSheetsReset(object? sender, EventArgs e)
+    private void OnSheetsReset(object? sender, ThumbnailSheetsResetEventArgs e)
     {
-        if (_disposed)
+        if (_disposed || !string.Equals(e.CacheDirectory, Layout.Directory, StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
@@ -137,14 +172,128 @@ public sealed class ThumbnailStore : IThumbnailProvider
                     toDispose.Add(existing);
                     _sheets[i] = null;
                 }
+
+                _sheetBytes[i] = 0;
             }
 
             Volatile.Write(ref _loadedSheetCount, 0);
+            Volatile.Write(ref _totalMemoryBytes, 0);
             _lastIndex = -1;
             _lastCrop = null;
         }
 
         DisposeOnUiThread(toDispose);
+        RaiseThumbnailsChanged();
+    }
+
+    private void OnSheetReady(object? sender, ThumbnailSheetReadyEventArgs e)
+    {
+        if (_disposed || !string.Equals(e.CacheDirectory, Layout.Directory, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        int gen = Volatile.Read(ref _sheetGeneration);
+        int sheetIndex = e.SheetIndex;
+        _ = Task.Run(() => LoadSheetAsync(sheetIndex, forceReload: false, expectedGeneration: gen, CancellationToken.None));
+    }
+
+    private async Task LoadSheetAsync(int sheetIndex, bool forceReload, int expectedGeneration, CancellationToken ct)
+    {
+        if (_disposed || ct.IsCancellationRequested)
+        {
+            return;
+        }
+
+        await _decodeSemaphore.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            SpriteSet layout = Layout;
+            lock (_sheetsLock)
+            {
+                if (_disposed
+                    || ct.IsCancellationRequested
+                    || expectedGeneration != Volatile.Read(ref _sheetGeneration)
+                    || sheetIndex < 0
+                    || sheetIndex >= _sheets.Length)
+                {
+                    return;
+                }
+
+                if (!forceReload && _sheets[sheetIndex] is not null)
+                {
+                    return;
+                }
+            }
+
+            string path = Path.Combine(layout.Directory, $"sprite_{sheetIndex:D3}.jpg");
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            Bitmap? bitmap = null;
+            Bitmap? previous = null;
+
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                bitmap = new Bitmap(stream);
+                long estimatedBytes = Math.Max(0L, (long)bitmap.PixelSize.Width * bitmap.PixelSize.Height * 4L);
+
+                lock (_sheetsLock)
+                {
+                    if (_disposed
+                        || ct.IsCancellationRequested
+                        || expectedGeneration != Volatile.Read(ref _sheetGeneration)
+                        || sheetIndex < 0
+                        || sheetIndex >= _sheets.Length)
+                    {
+                        bitmap.Dispose();
+                        return;
+                    }
+
+                    previous = _sheets[sheetIndex];
+                    long prevBytes = _sheetBytes[sheetIndex];
+                    _sheets[sheetIndex] = bitmap;
+                    _sheetBytes[sheetIndex] = estimatedBytes;
+
+                    if (previous is null)
+                    {
+                        Interlocked.Increment(ref _loadedSheetCount);
+                    }
+
+                    Interlocked.Add(ref _totalMemoryBytes, estimatedBytes - prevBytes);
+                    _lastIndex = -1;
+                    _lastCrop = null;
+                }
+
+                if (previous is not null)
+                {
+                    DisposeOnUiThread([previous]);
+                }
+
+                RaiseThumbnailsChanged();
+            }
+            catch (Exception ex)
+            {
+                bitmap?.Dispose();
+                _logger.Warn($"Impossible de charger la feuille de vignettes {path} : {ex.Message}");
+            }
+        }
+        finally
+        {
+            _decodeSemaphore.Release();
+        }
+    }
+
+    private void RaiseThumbnailsChanged()
+    {
+        if (_disposed || ThumbnailsChanged is null)
+        {
+            return;
+        }
+
         Dispatcher.UIThread.Post(() =>
         {
             if (!_disposed)
@@ -152,92 +301,6 @@ public sealed class ThumbnailStore : IThumbnailProvider
                 ThumbnailsChanged?.Invoke(this, EventArgs.Empty);
             }
         });
-    }
-
-    private void OnSheetReady(object? sender, int sheetIndex)
-    {
-        if (_disposed)
-        {
-            return;
-        }
-
-        int gen = Volatile.Read(ref _sheetGeneration);
-        _ = Task.Run(() => LoadSheet(sheetIndex, forceReload: true, expectedGeneration: gen));
-    }
-
-    private void LoadSheet(int sheetIndex, bool forceReload, int expectedGeneration)
-    {
-        SpriteSet layout = Layout;
-        lock (_sheetsLock)
-        {
-            if (_disposed
-                || expectedGeneration != Volatile.Read(ref _sheetGeneration)
-                || sheetIndex < 0
-                || sheetIndex >= _sheets.Length)
-            {
-                return;
-            }
-
-            if (!forceReload && _sheets[sheetIndex] is not null)
-            {
-                return;
-            }
-        }
-
-        string path = Path.Combine(layout.Directory, $"sprite_{sheetIndex:D3}.jpg");
-        if (!File.Exists(path))
-        {
-            return;
-        }
-
-        Bitmap? bitmap = null;
-        Bitmap? previous = null;
-
-        try
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            bitmap = new Bitmap(stream);
-
-            lock (_sheetsLock)
-            {
-                if (_disposed
-                    || expectedGeneration != Volatile.Read(ref _sheetGeneration)
-                    || sheetIndex < 0
-                    || sheetIndex >= _sheets.Length)
-                {
-                    bitmap.Dispose();
-                    return;
-                }
-
-                previous = _sheets[sheetIndex];
-                _sheets[sheetIndex] = bitmap;
-                if (previous is null)
-                {
-                    Interlocked.Increment(ref _loadedSheetCount);
-                }
-
-                _lastIndex = -1;
-                _lastCrop = null;
-            }
-
-            if (previous is not null)
-            {
-                DisposeOnUiThread([previous]);
-            }
-
-            Dispatcher.UIThread.Post(() =>
-            {
-                if (!_disposed)
-                {
-                    ThumbnailsChanged?.Invoke(this, EventArgs.Empty);
-                }
-            });
-        }
-        catch (Exception ex)
-        {
-            bitmap?.Dispose();
-            _logger.Warn($"Impossible de charger la feuille de vignettes {path} : {ex.Message}");
-        }
     }
 
     public int IndexForTime(TimeSpan time)
@@ -402,7 +465,12 @@ public sealed class ThumbnailStore : IThumbnailProvider
                     toDispose.Add(sheet);
                     _sheets[i] = null;
                 }
+
+                _sheetBytes[i] = 0;
             }
+
+            Volatile.Write(ref _loadedSheetCount, 0);
+            Volatile.Write(ref _totalMemoryBytes, 0);
         }
 
         if (toDispose is not null)

@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text;
 using System.Text.Json;
 using CliWrap;
+using CliWrap.EventStream;
 using VideoSplitter.Models;
 
 namespace VideoSplitter.Services;
@@ -34,8 +36,8 @@ public sealed class ThumbnailService : IThumbnailService
     private readonly IAppLogger _logger;
     private readonly string _ffmpegPath;
 
-    public event EventHandler<int>? SheetReady;
-    public event EventHandler? SheetsReset;
+    public event EventHandler<ThumbnailSheetReadyEventArgs>? SheetReady;
+    public event EventHandler<ThumbnailSheetsResetEventArgs>? SheetsReset;
 
     public ThumbnailService(ICacheService cacheService, IAppLogger logger)
     {
@@ -70,7 +72,17 @@ public sealed class ThumbnailService : IThumbnailService
             ValidFrameCount: count);
     }
 
-    public async Task<SpriteSet> GetOrCreateAsync(MediaInfo media, IProgress<double>? progress, CancellationToken ct)
+    public bool TryGetCachedLayout(MediaInfo media, out SpriteSet? cachedLayout)
+    {
+        SpriteSet layout = ComputeLayout(media);
+        return TryLoadValidCache(layout, out cachedLayout);
+    }
+
+    public async Task<SpriteSet> GetOrCreateAsync(
+        MediaInfo media,
+        IProgress<double>? progress,
+        CancellationToken ct,
+        bool lowPriority = false)
     {
         SpriteSet layout = ComputeLayout(media);
 
@@ -78,15 +90,10 @@ public sealed class ThumbnailService : IThumbnailService
         {
             _logger.Info($"Cache hit pour les vignettes ({cachedLayout.SheetCount} feuille(s)) : {cachedLayout.Directory}");
             progress?.Report(1.0);
-            for (int i = 0; i < cachedLayout.SheetCount; i++)
-            {
-                SheetReady?.Invoke(this, i);
-            }
-
             return cachedLayout;
         }
 
-        _logger.Info($"Cache miss pour les vignettes : {layout.Directory}");
+        _logger.Info($"Cache miss pour les vignettes{(lowPriority ? " [arriere-plan]" : string.Empty)} : {layout.Directory}");
 
         if (!File.Exists(_ffmpegPath))
         {
@@ -97,7 +104,7 @@ public sealed class ThumbnailService : IThumbnailService
 
         try
         {
-            FfmpegPassStats stats = await GenerateSpritesWithFallbackAsync(media, layout, progress, ct).ConfigureAwait(false);
+            FfmpegPassStats stats = await GenerateSpritesWithFallbackAsync(media, layout, lowPriority, progress, ct).ConfigureAwait(false);
             int validFrames = stats.DecodedFrames > 0 ? stats.DecodedFrames : layout.Count;
             SpriteSet finalLayout = layout with
             {
@@ -191,11 +198,14 @@ public sealed class ThumbnailService : IThumbnailService
     private async Task<FfmpegPassStats> GenerateSpritesWithFallbackAsync(
         MediaInfo media,
         SpriteSet layout,
+        bool lowPriority,
         IProgress<double>? progress,
         CancellationToken ct)
     {
+        SheetsReset?.Invoke(this, new ThumbnailSheetsResetEventArgs(layout.Directory));
+
         FfmpegPassStats pass1 = await RunFfmpegPassAsync(
-            media, layout, useHwAccel: true, progress, ct).ConfigureAwait(false);
+            media, layout, useHwAccel: true, lowPriority, progress, ct).ConfigureAwait(false);
 
         if (IsPass1Acceptable(pass1, layout, out string reason))
         {
@@ -205,11 +215,11 @@ public sealed class ThumbnailService : IThumbnailService
         _logger.Warn(
             $"FFmpeg vignettes avec -hwaccel auto rejete ({reason}). Nouvelle tentative en decodage logiciel CPU. Stderr : {pass1.StderrTail}");
 
-        SheetsReset?.Invoke(this, EventArgs.Empty);
+        SheetsReset?.Invoke(this, new ThumbnailSheetsResetEventArgs(layout.Directory));
         progress?.Report(0.0);
 
         FfmpegPassStats pass2 = await RunFfmpegPassAsync(
-            media, layout, useHwAccel: false, progress, ct).ConfigureAwait(false);
+            media, layout, useHwAccel: false, lowPriority, progress, ct).ConfigureAwait(false);
 
         if (pass2.ExitCode != 0 || pass2.SheetsProduced == 0)
         {
@@ -256,12 +266,13 @@ public sealed class ThumbnailService : IThumbnailService
         MediaInfo media,
         SpriteSet layout,
         bool useHwAccel,
+        bool lowPriority,
         IProgress<double>? progress,
         CancellationToken ct)
     {
         PrepareEmptyDirectory(layout.Directory);
 
-        string[] args = BuildFfmpegArguments(media, layout, useHwAccel);
+        string[] args = BuildFfmpegArguments(media, layout, useHwAccel, lowPriority);
         var stderrLines = new Queue<string>(MaxStderrLines + 1);
         object stderrLock = new();
         double totalSeconds = Math.Max(0.1, media.Duration.TotalSeconds);
@@ -283,7 +294,7 @@ public sealed class ThumbnailService : IThumbnailService
                 {
                     while (!ct.IsCancellationRequested && File.Exists(GetSheetPath(layout.Directory, emittedSheets + 1)))
                     {
-                        SheetReady?.Invoke(this, emittedSheets);
+                        SheetReady?.Invoke(this, new ThumbnailSheetReadyEventArgs(layout.Directory, emittedSheets));
                         emittedSheets++;
                     }
                 }
@@ -360,16 +371,41 @@ public sealed class ThumbnailService : IThumbnailService
             }
         }
 
-        CommandResult result;
+        int exitCode = -1;
         try
         {
-            result = await Cli.Wrap(_ffmpegPath)
+            Command command = Cli.Wrap(_ffmpegPath)
                 .WithArguments(args)
-                .WithValidation(CommandResultValidation.None)
-                .WithStandardOutputPipe(PipeTarget.ToDelegate(HandleStdoutLine))
-                .WithStandardErrorPipe(PipeTarget.ToDelegate(HandleStderrLine))
-                .ExecuteAsync(ct, CancellationToken.None)
-                .ConfigureAwait(false);
+                .WithValidation(CommandResultValidation.None);
+
+            await foreach (CommandEvent cmdEvent in command.ListenAsync(
+                Encoding.UTF8,
+                Encoding.UTF8,
+                ct,
+                CancellationToken.None).ConfigureAwait(false))
+            {
+                switch (cmdEvent)
+                {
+                    case StartedCommandEvent started:
+                        if (lowPriority)
+                        {
+                            ExportService.TrySetBelowNormalPriority(started.ProcessId);
+                        }
+                        break;
+
+                    case StandardOutputCommandEvent stdOut:
+                        HandleStdoutLine(stdOut.Text);
+                        break;
+
+                    case StandardErrorCommandEvent stdErr:
+                        HandleStderrLine(stdErr.Text);
+                        break;
+
+                    case ExitedCommandEvent exited:
+                        exitCode = exited.ExitCode;
+                        break;
+                }
+            }
         }
         finally
         {
@@ -383,11 +419,11 @@ public sealed class ThumbnailService : IThumbnailService
             finalSheetCount++;
         }
 
-        if (result.ExitCode == 0 && !ct.IsCancellationRequested)
+        if (exitCode == 0 && !ct.IsCancellationRequested)
         {
             for (int i = emittedSheets; i < finalSheetCount; i++)
             {
-                SheetReady?.Invoke(this, i);
+                SheetReady?.Invoke(this, new ThumbnailSheetReadyEventArgs(layout.Directory, i));
             }
         }
 
@@ -398,7 +434,7 @@ public sealed class ThumbnailService : IThumbnailService
         }
 
         return new FfmpegPassStats(
-            ExitCode: result.ExitCode,
+            ExitCode: exitCode,
             SheetsProduced: finalSheetCount,
             DecodedFrames: Volatile.Read(ref decodedFrames),
             NonBlackFrames: Volatile.Read(ref nonBlackFrames),
@@ -469,7 +505,7 @@ public sealed class ThumbnailService : IThumbnailService
             && double.IsFinite(value);
     }
 
-    private static string[] BuildFfmpegArguments(MediaInfo media, SpriteSet layout, bool useHwAccel)
+    private static string[] BuildFfmpegArguments(MediaInfo media, SpriteSet layout, bool useHwAccel, bool lowPriority)
     {
         var args = new List<string>(24)
         {
@@ -492,7 +528,13 @@ public sealed class ThumbnailService : IThumbnailService
             args.Add("-hwaccel");
             args.Add("auto");
         }
-        else
+
+        if (lowPriority)
+        {
+            args.Add("-threads");
+            args.Add("1");
+        }
+        else if (!useHwAccel)
         {
             args.Add("-threads");
             args.Add("2");

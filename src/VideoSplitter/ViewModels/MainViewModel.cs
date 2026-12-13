@@ -11,6 +11,7 @@ namespace VideoSplitter.ViewModels;
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
     private readonly IFfmpegService _ffmpegService;
+    private readonly IThumbnailPreloadService _thumbnailPreloadService;
     private readonly IAppLogger _logger;
     private bool _isReloadingAfterOverwrite;
     private bool _isSwappingCompilationMedia;
@@ -113,6 +114,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ExportViewModel export,
         SettingsViewModel settings,
         IFfmpegService ffmpegService,
+        IThumbnailPreloadService thumbnailPreloadService,
         IAppLogger logger)
     {
         Player = player;
@@ -121,6 +123,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Export = export;
         Settings = settings;
         _ffmpegService = ffmpegService;
+        _thumbnailPreloadService = thumbnailPreloadService;
         _logger = logger;
 
         Export.Mode = Settings.ExportMode;
@@ -679,6 +682,18 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(CompilationSummaryText));
         CompileVideosCommand.NotifyCanExecuteChanged();
         ClearCompilationVideosCommand.NotifyCanExecuteChanged();
+        SyncThumbnailPreloadQueue();
+    }
+
+    private void SyncThumbnailPreloadQueue()
+    {
+        var queue = new List<MediaInfo>(CompilationVideos.Count);
+        for (int i = 0; i < CompilationVideos.Count; i++)
+        {
+            queue.Add(CompilationVideos[i].Media);
+        }
+
+        _thumbnailPreloadService.UpdateCompilationQueue(queue, Player.MediaInfo?.Path);
     }
 
     private static string FormatDuration(TimeSpan duration)
@@ -817,6 +832,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
         else if (e.PropertyName == nameof(ExportViewModel.IsExporting))
         {
+            _thumbnailPreloadService.SetExportInProgress(Export.IsExporting);
             OnPropertyChanged(nameof(CanCompileVideos));
             CompileVideosCommand.NotifyCanExecuteChanged();
         }

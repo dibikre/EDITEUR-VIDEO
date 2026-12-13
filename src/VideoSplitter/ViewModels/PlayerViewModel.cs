@@ -20,7 +20,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     private readonly VlcMediaPlayer _mediaPlayer;
     private readonly LibVLC _libVlc;
     private readonly IFfmpegService _ffmpegService;
-    private readonly IThumbnailService _thumbnailService;
+    private readonly IThumbnailPreloadService _thumbnailPreloadService;
     private readonly IRangeThumbnailService _rangeThumbnailService;
     private readonly IAppLogger _logger;
 
@@ -105,14 +105,14 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         VlcMediaPlayer mediaPlayer,
         LibVLC libVlc,
         IFfmpegService ffmpegService,
-        IThumbnailService thumbnailService,
+        IThumbnailPreloadService thumbnailPreloadService,
         IRangeThumbnailService rangeThumbnailService,
         IAppLogger logger)
     {
         _mediaPlayer = mediaPlayer;
         _libVlc = libVlc;
         _ffmpegService = ffmpegService;
-        _thumbnailService = thumbnailService;
+        _thumbnailPreloadService = thumbnailPreloadService;
         _rangeThumbnailService = rangeThumbnailService;
         _logger = logger;
 
@@ -178,7 +178,11 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     public Task OpenPreProbedAsync(MediaInfo preProbed, bool confirmBeforeOpen = false)
         => OpenCoreAsync(preProbed.Path, confirmBeforeOpen, preProbed);
 
-    public Task ReloadAfterOverwriteAsync(string path) => OpenCoreAsync(path, confirmBeforeOpen: false);
+    public Task ReloadAfterOverwriteAsync(string path)
+    {
+        _thumbnailPreloadService.Invalidate(path);
+        return OpenCoreAsync(path, confirmBeforeOpen: false);
+    }
 
     public async Task ReleaseMediaForOverwriteAsync()
     {
@@ -186,7 +190,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         _openCts?.Dispose();
         _openCts = null;
 
-        CancelThumbnailGeneration();
+        CancelThumbnailGeneration(notifyDetached: true);
 
         Interlocked.Increment(ref _openGeneration);
         Interlocked.Exchange(ref _pauseOnFirstPlay, 0);
@@ -233,7 +237,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         _openCts = new CancellationTokenSource();
         CancellationToken ct = _openCts.Token;
 
-        CancelThumbnailGeneration();
+        CancelThumbnailGeneration(notifyDetached: false);
 
         IsLoading = true;
         _logger.Info($"Ouverture demandee : {path}");
@@ -311,19 +315,25 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     private async Task StartThumbnailGenerationAsync(MediaInfo info)
     {
+        if (_disposed)
+        {
+            return;
+        }
+
+        if (_thumbnailPreloadService.TryGetReadyStore(info, out ThumbnailStore? readyStore) && readyStore is not null)
+        {
+            Thumbnails = readyStore;
+            IsGeneratingThumbnails = false;
+            ThumbnailProgress = 1.0;
+            ThumbnailStatus = "Vignettes pretes";
+            return;
+        }
+
         var cts = new CancellationTokenSource();
         _thumbnailCts = cts;
 
         try
         {
-            SpriteSet layout = await Task.Run(() => _thumbnailService.ComputeLayout(info), cts.Token);
-            if (cts.IsCancellationRequested || _disposed)
-            {
-                return;
-            }
-
-            var store = new ThumbnailStore(layout, _thumbnailService, _logger);
-            Thumbnails = store;
             IsGeneratingThumbnails = true;
             ThumbnailProgress = 0.0;
             ThumbnailStatus = "Vignettes : 0 %";
@@ -340,11 +350,38 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
                 ThumbnailStatus = $"Vignettes : {percent} %";
             });
 
-            SpriteSet finalLayout = await Task.Run(() => _thumbnailService.GetOrCreateAsync(info, progress, cts.Token), cts.Token);
+            void AttachStore(ThumbnailStore store)
+            {
+                if (cts.IsCancellationRequested || _disposed)
+                {
+                    return;
+                }
+
+                if (Dispatcher.UIThread.CheckAccess())
+                {
+                    if (!cts.IsCancellationRequested && !_disposed)
+                    {
+                        Thumbnails = store;
+                    }
+                }
+                else
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!cts.IsCancellationRequested && !_disposed)
+                        {
+                            Thumbnails = store;
+                        }
+                    });
+                }
+            }
+
+            ThumbnailStore finalStore = await _thumbnailPreloadService
+                .AcquireForActiveAsync(info, AttachStore, progress, cts.Token);
 
             if (!cts.IsCancellationRequested && !_disposed)
             {
-                store.UpdateLayout(finalLayout);
+                Thumbnails = finalStore;
                 ThumbnailProgress = 1.0;
                 ThumbnailStatus = "Vignettes pretes";
             }
@@ -429,18 +466,25 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void CancelThumbnailGeneration()
+    private void CancelThumbnailGeneration(bool notifyDetached = true)
     {
+        string? detachedPath = MediaInfo?.Path;
+
         _thumbnailCts?.Cancel();
         _thumbnailCts?.Dispose();
         _thumbnailCts = null;
 
-        Thumbnails?.Dispose();
+        // Ne pas disposer le ThumbnailStore : il est gere et mis en cache par ThumbnailPreloadService.
         Thumbnails = null;
         ClearRangeThumbnails();
         IsGeneratingThumbnails = false;
         ThumbnailProgress = 0.0;
         ThumbnailStatus = "En attente";
+
+        if (notifyDetached)
+        {
+            _thumbnailPreloadService.NotifyActiveVideoDetached(detachedPath);
+        }
     }
 
     [RelayCommand(CanExecute = nameof(IsMediaLoaded))]
