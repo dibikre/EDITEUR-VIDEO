@@ -84,6 +84,7 @@ public sealed record CompilationExportJob(
     string OutputPath,
     EncoderKind Encoder,
     int Crf,
+    ExportMode Mode = ExportMode.Fast,
     bool AllowCpuFallback = false,
     bool IsSkipped = false);
 

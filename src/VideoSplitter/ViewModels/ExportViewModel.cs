@@ -755,7 +755,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
         OutputFolder = targetFolder;
 
         long requiredBytes = ExportPlanner.EstimateRequiredBytesForCompilation(clips);
-        if (!await CheckDiskSpaceAsync(requiredBytes, hasPrecise: true))
+        if (!await CheckDiskSpaceAsync(requiredBytes, hasPrecise: Mode == ExportMode.Precise))
         {
             return;
         }
@@ -785,6 +785,7 @@ public sealed partial class ExportViewModel : ObservableObject, IDisposable
             OutputPath: outputPath,
             Encoder: resolvedEncoder,
             Crf: Crf,
+            Mode: Mode,
             AllowCpuFallback: allowCpuFallback,
             IsSkipped: isSkipped);
 

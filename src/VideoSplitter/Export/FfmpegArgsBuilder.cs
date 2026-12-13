@@ -65,25 +65,45 @@ public static class FfmpegArgsBuilder
         string inputPath,
         TimeSpan start,
         TimeSpan duration,
-        string outputPath)
+        string outputPath,
+        int? videoTrackTimescale = null,
+        bool copyToEnd = false)
     {
-        return
-        [
+        var args = new List<string>(24)
+        {
             "-hide_banner",
             "-nostdin",
             "-y",
             "-ss", FormatSeconds(start),
-            "-i", inputPath,
-            "-t", FormatSeconds(duration),
-            "-map", "0:v:0",
-            "-an",
-            "-sn",
-            "-dn",
-            "-map_chapters", "-1",
-            "-c:v", "copy",
-            "-avoid_negative_ts", "make_zero",
-            outputPath
-        ];
+            "-i", inputPath
+        };
+
+        if (!copyToEnd)
+        {
+            args.Add("-t");
+            args.Add(FormatSeconds(duration));
+        }
+
+        args.Add("-map");
+        args.Add("0:v:0");
+        args.Add("-an");
+        args.Add("-sn");
+        args.Add("-dn");
+        args.Add("-map_chapters");
+        args.Add("-1");
+        args.Add("-c:v");
+        args.Add("copy");
+        args.Add("-avoid_negative_ts");
+        args.Add("make_zero");
+
+        if (videoTrackTimescale is > 0)
+        {
+            args.Add("-video_track_timescale");
+            args.Add(videoTrackTimescale.Value.ToString(CultureInfo.InvariantCulture));
+        }
+
+        args.Add(outputPath);
+        return args;
     }
 
     public static List<string> BuildFastAudioChunkArgs(
@@ -92,10 +112,48 @@ public static class FfmpegArgsBuilder
         double durationSeconds,
         string outputPath)
     {
+        return BuildAudioChunkArgsCore(inputPath, startSeconds, durationSeconds, outputPath, reencodeToAac: false);
+    }
+
+    public static List<string> BuildNormalizedAudioChunkArgs(
+        string inputPath,
+        double startSeconds,
+        double durationSeconds,
+        string outputPath)
+    {
+        return BuildAudioChunkArgsCore(inputPath, startSeconds, durationSeconds, outputPath, reencodeToAac: true);
+    }
+
+    public static List<string> BuildSilenceAudioChunkArgs(
+        double durationSeconds,
+        string outputPath)
+    {
+        double clampedDuration = Math.Max(0.04, durationSeconds);
+        return
+        [
+            "-hide_banner",
+            "-nostdin",
+            "-y",
+            "-f", "lavfi",
+            "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+            "-t", FormatSeconds(clampedDuration),
+            "-c:a", "aac",
+            "-b:a", "256k",
+            outputPath
+        ];
+    }
+
+    private static List<string> BuildAudioChunkArgsCore(
+        string inputPath,
+        double startSeconds,
+        double durationSeconds,
+        string outputPath,
+        bool reencodeToAac)
+    {
         double clampedStart = Math.Max(0.0, startSeconds);
         double clampedDuration = Math.Max(0.04, durationSeconds);
 
-        var args = new List<string>(26)
+        var args = new List<string>(32)
         {
             "-hide_banner",
             "-nostdin",
@@ -134,10 +192,28 @@ public static class FfmpegArgsBuilder
         args.Add("-dn");
         args.Add("-map_chapters");
         args.Add("-1");
-        args.Add("-c:a");
-        args.Add("copy");
-        args.Add("-avoid_negative_ts");
-        args.Add("make_zero");
+
+        if (reencodeToAac)
+        {
+            args.Add("-af");
+            args.Add("aresample=async=1:first_pts=0");
+            args.Add("-c:a");
+            args.Add("aac");
+            args.Add("-ar");
+            args.Add("48000");
+            args.Add("-ac");
+            args.Add("2");
+            args.Add("-b:a");
+            args.Add("256k");
+        }
+        else
+        {
+            args.Add("-c:a");
+            args.Add("copy");
+            args.Add("-avoid_negative_ts");
+            args.Add("make_zero");
+        }
+
         args.Add(outputPath);
 
         return args;
@@ -346,24 +422,37 @@ public static class FfmpegArgsBuilder
         targetW = Math.Max(2, (targetW + 1) & ~1);
         targetH = Math.Max(2, (targetH + 1) & ~1);
         targetFps = targetFps > 0.0
-            ? Math.Clamp(Math.Round(targetFps, 3), 24.0, 60.0)
+            ? Math.Clamp(targetFps, 15.0, 120.0)
             : 30.0;
-        string fpsText = targetFps.ToString("0.###", CultureInfo.InvariantCulture);
+        string fpsText = FormatExactFps(targetFps);
 
         hasAudio = anyAudio;
 
-        var sb = new System.Text.StringBuilder(clips.Count * 220 + 64);
+        var sb = new System.Text.StringBuilder(clips.Count * 240 + 64);
         if (clips.Count == 1)
         {
-            sb.Append("[0:v:0]scale=").Append(targetW).Append(':').Append(targetH)
-              .Append(":force_original_aspect_ratio=decrease:force_divisible_by=2,pad=").Append(targetW).Append(':').Append(targetH)
-              .Append(":(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=").Append(fpsText)
+            CompilationClip single = clips[0];
+            bool needsScale = single.Media.Width <= 0
+                || single.Media.Height <= 0
+                || single.Media.Width != targetW
+                || single.Media.Height != targetH;
+
+            sb.Append("[0:v:0]");
+            if (needsScale)
+            {
+                sb.Append("scale=").Append(targetW).Append(':').Append(targetH)
+                  .Append(":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=")
+                  .Append(targetW).Append(':').Append(targetH)
+                  .Append(":(ow-iw)/2:(oh-ih)/2:black,");
+            }
+
+            sb.Append("setsar=1,fps=").Append(fpsText)
               .Append(",format=yuv420p,setpts=PTS-STARTPTS[v]");
 
             if (anyAudio)
             {
                 sb.Append(';');
-                sb.Append("[0:a:0]aformat=f=fltp:r=44100:cl=stereo,asetpts=PTS-STARTPTS[a]");
+                sb.Append("[0:a:0]aresample=async=1:first_pts=0,aformat=f=fltp:r=48000:cl=stereo,asetpts=PTS-STARTPTS[a]");
             }
 
             return sb.ToString();
@@ -375,10 +464,23 @@ public static class FfmpegArgsBuilder
             TimeSpan clipDur = clip.Duration > TimeSpan.FromMilliseconds(50)
                 ? clip.Duration
                 : TimeSpan.FromMilliseconds(50);
+            string durText = FormatSeconds(clipDur);
 
-            sb.Append('[').Append(i).Append(":v:0]scale=").Append(targetW).Append(':').Append(targetH)
-              .Append(":force_original_aspect_ratio=decrease:force_divisible_by=2,pad=").Append(targetW).Append(':').Append(targetH)
-              .Append(":(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps=").Append(fpsText)
+            bool needsScale = clip.Media.Width <= 0
+                || clip.Media.Height <= 0
+                || clip.Media.Width != targetW
+                || clip.Media.Height != targetH;
+
+            sb.Append('[').Append(i).Append(":v:0]");
+            if (needsScale)
+            {
+                sb.Append("scale=").Append(targetW).Append(':').Append(targetH)
+                  .Append(":force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos,pad=")
+                  .Append(targetW).Append(':').Append(targetH)
+                  .Append(":(ow-iw)/2:(oh-ih)/2:black,");
+            }
+
+            sb.Append("setsar=1,fps=").Append(fpsText)
               .Append(",format=yuv420p,setpts=PTS-STARTPTS[v").Append(i).Append("];");
 
             if (anyAudio)
@@ -386,13 +488,14 @@ public static class FfmpegArgsBuilder
                 if (clip.Media.HasAudio)
                 {
                     sb.Append('[').Append(i)
-                      .Append(":a:0]aformat=f=fltp:r=44100:cl=stereo,asetpts=PTS-STARTPTS[a")
-                      .Append(i).Append("];");
+                      .Append(":a:0]aresample=async=1:first_pts=0,aformat=f=fltp:r=48000:cl=stereo,atrim=duration=")
+                      .Append(durText)
+                      .Append(",asetpts=PTS-STARTPTS[a").Append(i).Append("];");
                 }
                 else
                 {
-                    sb.Append("anullsrc=cl=stereo:r=44100:d=")
-                      .Append(FormatSeconds(clipDur))
+                    sb.Append("anullsrc=cl=stereo:r=48000:d=")
+                      .Append(durText)
                       .Append("[a").Append(i).Append("];");
                 }
             }
@@ -421,7 +524,7 @@ public static class FfmpegArgsBuilder
         bool hasAudio,
         string temporaryOutputPath)
     {
-        var args = new List<string>(job.Clips.Count * 6 + 32)
+        var args = new List<string>(job.Clips.Count * 6 + 34)
         {
             "-hide_banner",
             "-nostdin",
@@ -462,6 +565,8 @@ public static class FfmpegArgsBuilder
         args.Add("-dn");
         args.Add("-map_chapters");
         args.Add("-1");
+        args.Add("-fps_mode");
+        args.Add("cfr");
 
         AppendVideoEncoderArgs(args, job.Encoder, job.Crf);
 
@@ -470,7 +575,7 @@ public static class FfmpegArgsBuilder
             args.Add("-c:a");
             args.Add("aac");
             args.Add("-b:a");
-            args.Add("192k");
+            args.Add("256k");
         }
 
         string ext = Path.GetExtension(temporaryOutputPath);
@@ -577,6 +682,47 @@ public static class FfmpegArgsBuilder
     {
         double seconds = Math.Max(0.0, duration.TotalSeconds);
         return seconds.ToString("0.###", CultureInfo.InvariantCulture);
+    }
+
+    private static string FormatExactFps(double fps)
+    {
+        if (!double.IsFinite(fps) || fps <= 0.0)
+        {
+            return "30";
+        }
+
+        if (Math.Abs(fps - (24000.0 / 1001.0)) <= 0.005)
+        {
+            return "24000/1001";
+        }
+
+        if (Math.Abs(fps - (30000.0 / 1001.0)) <= 0.005)
+        {
+            return "30000/1001";
+        }
+
+        if (Math.Abs(fps - (48000.0 / 1001.0)) <= 0.005)
+        {
+            return "48000/1001";
+        }
+
+        if (Math.Abs(fps - (60000.0 / 1001.0)) <= 0.005)
+        {
+            return "60000/1001";
+        }
+
+        if (Math.Abs(fps - (120000.0 / 1001.0)) <= 0.005)
+        {
+            return "120000/1001";
+        }
+
+        double nearestInt = Math.Round(fps);
+        if (nearestInt >= 1.0 && Math.Abs(fps - nearestInt) <= 0.005)
+        {
+            return ((int)nearestInt).ToString(CultureInfo.InvariantCulture);
+        }
+
+        return Math.Round(fps, 3).ToString("0.###", CultureInfo.InvariantCulture);
     }
 
     private static bool IsFastStartExtension(string? extension)
