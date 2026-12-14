@@ -28,4 +28,5 @@ public sealed class AppSettings
     public bool IsMuted { get; set; }
     public double PlaybackSpeed { get; set; } = 1.0;
     public bool DeleteCompilationVideosAfterSave { get; set; }
+    public bool SeparateCompilationsByFormat { get; set; }
 }

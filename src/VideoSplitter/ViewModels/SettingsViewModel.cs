@@ -67,6 +67,9 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     private bool _deleteCompilationVideosAfterSave;
 
+    [ObservableProperty]
+    private bool _separateCompilationsByFormat;
+
     public bool IsFastMode
     {
         get => ExportMode == ExportMode.Fast;
@@ -205,6 +208,7 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         _fileNamePattern = loaded.FileNamePattern;
         _showVolumeGauge = loaded.ShowVolumeGauge;
         _deleteCompilationVideosAfterSave = loaded.DeleteCompilationVideosAfterSave;
+        _separateCompilationsByFormat = loaded.SeparateCompilationsByFormat;
         Crf = loaded.Crf;
         SelectedEncoder = loaded.SelectedEncoder;
         SnapToKeyframes = loaded.SnapToKeyframes;
@@ -246,6 +250,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
     partial void OnShowVolumeGaugeChanged(bool value) => PersistImmediateIfReady();
 
     partial void OnDeleteCompilationVideosAfterSaveChanged(bool value) => PersistImmediateIfReady();
+
+    partial void OnSeparateCompilationsByFormatChanged(bool value) => PersistImmediateIfReady();
 
     public void UpdateExportTuning(int crf, EncoderSelection encoder)
     {
@@ -442,7 +448,8 @@ public sealed partial class SettingsViewModel : ObservableObject, IDisposable
         Volume = Volume,
         IsMuted = IsMuted,
         PlaybackSpeed = PlaybackSpeed,
-        DeleteCompilationVideosAfterSave = DeleteCompilationVideosAfterSave
+        DeleteCompilationVideosAfterSave = DeleteCompilationVideosAfterSave,
+        SeparateCompilationsByFormat = SeparateCompilationsByFormat
     };
 
     public void Dispose()

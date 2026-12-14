@@ -148,15 +148,45 @@ public static class ExportPlanner
 
     public static string BuildCompilationOutputPath(
         string outputFolder,
-        string firstSourceName)
+        string firstSourceName,
+        string? formatTag = null)
     {
         const string ext = ".mp4";
         string safeFirst = SanitizeComponent(firstSourceName, fallback: "compilation");
         string baseStem = string.Equals(safeFirst, "compilation", StringComparison.OrdinalIgnoreCase)
             ? "compilation"
             : $"{safeFirst}_compilation";
+
+        if (!string.IsNullOrWhiteSpace(formatTag))
+        {
+            string safeTag = SanitizeComponent(formatTag.Trim().Replace(' ', '_'), fallback: "format");
+            baseStem = $"{baseStem}_{safeTag}";
+        }
+
         string truncatedStem = TruncateStemForPathLimit(outputFolder, baseStem, ext, 1, 1);
         return Path.Combine(outputFolder, truncatedStem + ext);
+    }
+
+    public static string EnsureUniqueOutputPath(string candidatePath, IReadOnlyCollection<string>? extraReservedPaths = null)
+    {
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (extraReservedPaths is not null)
+        {
+            foreach (string path in extraReservedPaths)
+            {
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    reserved.Add(path);
+                }
+            }
+        }
+
+        if (!File.Exists(candidatePath) && !reserved.Contains(candidatePath))
+        {
+            return candidatePath;
+        }
+
+        return FindUniquePath(candidatePath, reserved);
     }
 
     public static (string StagingPath, string FinalOverwritePath) BuildOverwritePaths(
@@ -287,6 +317,71 @@ public static class ExportPlanner
             {
                 reservedPaths.Add(job.OutputPath);
                 resolved.Add(job);
+                continue;
+            }
+
+            switch (policy)
+            {
+                case ConflictPolicy.Overwrite:
+                    reservedPaths.Add(job.OutputPath);
+                    resolved.Add(job);
+                    break;
+
+                case ConflictPolicy.Skip:
+                    resolved.Add(job with { IsSkipped = true });
+                    break;
+
+                case ConflictPolicy.AutoRename:
+                    string uniquePath = FindUniquePath(job.OutputPath, reservedPaths);
+                    reservedPaths.Add(uniquePath);
+                    resolved.Add(job with { OutputPath = uniquePath });
+                    break;
+
+                default:
+                    resolved.Add(job);
+                    break;
+            }
+        }
+
+        return resolved;
+    }
+
+    public static List<CompilationExportJob> ResolveCompilationConflicts(
+        IReadOnlyList<CompilationExportJob> jobs,
+        ConflictPolicy policy,
+        IReadOnlySet<string>? protectedSourcePaths = null)
+    {
+        var resolved = new List<CompilationExportJob>(jobs.Count);
+        var reservedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (protectedSourcePaths is not null)
+        {
+            foreach (string src in protectedSourcePaths)
+            {
+                if (!string.IsNullOrWhiteSpace(src))
+                {
+                    reservedPaths.Add(src);
+                }
+            }
+        }
+
+        for (int i = 0; i < jobs.Count; i++)
+        {
+            CompilationExportJob job = jobs[i];
+            bool isProtectedSource = protectedSourcePaths is not null && protectedSourcePaths.Contains(job.OutputPath);
+            bool exists = File.Exists(job.OutputPath) || reservedPaths.Contains(job.OutputPath);
+
+            if (!exists && !isProtectedSource)
+            {
+                reservedPaths.Add(job.OutputPath);
+                resolved.Add(job);
+                continue;
+            }
+
+            if (isProtectedSource)
+            {
+                string uniquePath = FindUniquePath(job.OutputPath, reservedPaths);
+                reservedPaths.Add(uniquePath);
+                resolved.Add(job with { OutputPath = uniquePath });
                 continue;
             }
 

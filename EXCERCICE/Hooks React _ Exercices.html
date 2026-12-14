@@ -1,0 +1,382 @@
+<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hooks React : exercices corrigés avec pièges</title><style>
+:root{--b:#2563eb;--bd:#1e40af;--bl:#eff6ff;--ink:#0f172a;--mu:#64748b;--ln:#e2e8f0}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.7 Inter,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:#f8fafc}
+header.top{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--ln);padding:12px 24px;display:flex;align-items:center;gap:24px;flex-wrap:wrap}
+header.top .brand{font-weight:800;font-size:18px;color:var(--bd);display:flex;align-items:center;gap:8px}
+header.top .brand small{display:block;font-weight:500;font-size:12px;color:var(--mu)}
+header.top nav{display:flex;gap:6px;flex-wrap:wrap}
+nav a{display:block;color:#334155;text-decoration:none;padding:8px 16px;border-radius:999px;font-weight:600;font-size:14px;background:#f1f5f9;transition:.15s}
+nav a:hover{background:var(--bl);color:var(--b)}nav a.active{background:var(--b);color:#fff;box-shadow:0 4px 12px rgba(37,99,235,.3)}
+main{max-width:980px;margin:0 auto;padding:32px 24px 60px}
+section{display:none}section.active{display:block;animation:in .25s ease}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.tag{display:inline-block;font-size:12px;font-weight:700;letter-spacing:.12em;color:var(--b);background:var(--bl);padding:4px 12px;border-radius:999px}
+h1{font-size:40px;line-height:1.15;margin:14px 0 10px;color:var(--ink);letter-spacing:-.02em}
+h2{font-size:22px;margin:40px 0 12px;color:var(--bd);padding-left:14px;border-left:4px solid var(--b)}
+h3{font-size:16px;margin:0 0 8px;color:var(--bd)}
+.lead,.panel{background:#fff;border:1px solid var(--ln);border-radius:16px;padding:20px 24px;margin:16px 0;box-shadow:0 1px 3px rgba(15,23,42,.04)}
+.lead{background:linear-gradient(135deg,#2563eb,#3b82f6);color:#fff;border:0;font-size:18px;box-shadow:0 10px 24px rgba(37,99,235,.25)}
+code{font-family:Consolas,"Fira Code",monospace;font-size:.9em;background:#e8efff;color:var(--bd);padding:1px 6px;border-radius:5px}
+pre code{background:none;color:inherit;padding:0;font-size:inherit}
+pre{background:#1e1e1e;color:#d4d4d4;padding:18px 20px;border-radius:0 0 12px 12px;overflow:auto;font:14px/1.65 Consolas,"Fira Code",monospace;margin:0 0 18px}
+.filelabel{background:#2d2d30;color:#9cdcfe;padding:9px 16px;border-radius:12px 12px 0 0;font:600 13px Consolas,monospace;margin-top:18px;border-bottom:1px solid #3c3c3c}
+.filelabel::before{content:"●●● ";color:#ff5f56;letter-spacing:2px;margin-right:6px;font-size:11px}
+.kw{color:#c586c0}.str{color:#ce9178}.num{color:#b5cea8}.comment{color:#6a9955}.fn{color:#dcdcaa}
+button{background:var(--b);color:#fff;border:0;border-radius:10px;padding:9px 16px;cursor:pointer;margin:4px 6px 4px 0;font-weight:600;font-size:14px;transition:.15s}
+button:hover{background:var(--bd);transform:translateY(-1px)}
+input{padding:10px 12px;border:1px solid #cbd5e1;border-radius:10px;max-width:100%;font:inherit}input:focus{outline:2px solid #93c5fd;border-color:var(--b)}
+.flow{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap;margin:18px 0}
+.node{padding:12px 16px;background:var(--bl);border:1px solid #bfdbfe;border-radius:12px;text-align:center;font-weight:600;color:var(--bd)}
+.arrow{color:var(--b);font-size:22px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}
+.metric{background:var(--bl);padding:16px;border-radius:14px;text-align:center;color:var(--mu);font-size:14px}
+.metric strong{display:block;font-size:28px;color:var(--b);margin-top:4px}
+.panel .grid .panel{box-shadow:none}
+table{border-collapse:separate;border-spacing:0;width:100%;background:#fff;border:1px solid var(--ln);border-radius:14px;overflow:hidden}
+td,th{border-bottom:1px solid var(--ln);padding:12px 14px;text-align:left}
+tr:last-child td{border-bottom:0}th{background:var(--bl);color:var(--bd);font-size:14px}td:first-child{font-weight:700;color:var(--bd)}
+a{color:var(--b)}
+.log{background:#0f172a;color:#86efac;padding:12px 14px;white-space:pre-wrap;border-radius:10px;font:13px/1.6 Consolas,monospace;margin-top:10px}
+.note{color:var(--mu);font-size:13px;text-align:center;margin-top:40px}
+@media(max-width:700px){header.top{padding:10px 14px;gap:10px}main{padding:20px 14px 40px}h1{font-size:30px}td,th{padding:8px;font-size:13px}.lead{font-size:16px}}
+
+.expl{background:#f0f6ff;border:1px solid #bfdbfe;border-left:5px solid var(--b);border-radius:12px;padding:14px 18px;margin:-4px 0 22px}
+.expl h3{margin:0 0 8px;font-size:15px}.expl table{border:0;background:transparent;border-radius:0}
+.expl td{border-bottom:1px dashed #bfdbfe;padding:8px 10px 8px 0;vertical-align:top;font-size:15px;font-weight:400;color:var(--ink)}
+.expl tr:last-child td{border-bottom:0}.expl td:first-child{width:38%;font-weight:400}.expl td code{word-break:break-word;white-space:normal}
+.why{background:#fffbeb;border:1px solid #fde68a;border-left:5px solid #f59e0b;border-radius:12px;padding:12px 16px;margin:14px 0;font-size:15px}
+@media(max-width:700px){.expl td{display:block;width:100%!important;border:0;padding:3px 0}.expl tr{display:block;border-bottom:1px dashed #bfdbfe;padding:6px 0}}
+
+header.top{position:sticky;top:0;z-index:10;background:rgba(255,255,255,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--ln);padding:12px 24px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.brand{font-weight:800;color:var(--bd)}.brand small{display:block;font-weight:500;font-size:12px;color:var(--mu)}
+.filters{display:flex;gap:6px;flex-wrap:wrap}.filters button{background:#f1f5f9;color:#334155;margin:0;border-radius:999px}.filters button:hover{background:var(--bl);color:var(--b);transform:none}.filters button.on{background:var(--b);color:#fff}
+.score{margin-left:auto;font-weight:700;color:var(--bd);background:var(--bl);padding:6px 14px;border-radius:999px;font-size:14px}
+.exh{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:44px}.exn{font-weight:800;color:var(--b);font-size:13px;letter-spacing:.08em;text-transform:uppercase}
+.hk{background:#1e1e1e;color:#9cdcfe;font:600 12px Consolas,monospace;padding:3px 10px;border-radius:999px}.lv{background:#fef3c7;color:#92400e;font-size:12px;font-weight:700;padding:3px 10px;border-radius:999px}
+.ex h2{margin-top:8px;border:0;padding:0;font-size:26px;color:var(--ink)}
+.ask{background:#fff;border:2px dashed #93c5fd;border-radius:14px;padding:14px 18px;margin:0 0 14px;font-size:17px}
+details.corr{background:#fff;border:1px solid var(--ln);border-radius:16px;padding:6px 20px 18px}details.corr>summary{cursor:pointer;font-weight:800;color:var(--b);padding:12px 0;font-size:17px}
+.trap{background:#fff7ed;border:1px solid #fed7aa;border-left:5px solid #f97316;border-radius:12px;padding:12px 16px;margin:6px 0 14px}.trap p{margin:6px 0 0}
+.ret{background:#ecfdf5;border:1px solid #a7f3d0;border-left:5px solid #10b981;border-radius:12px;padding:12px 16px;margin:14px 0}
+.self{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--mu);font-size:14px}.self button.alt{background:#64748b}.self button.done{outline:3px solid #86efac}
+.expl p{margin:0}
+.hid{display:none}
+@media(max-width:700px){header.top{padding:10px 14px}.score{margin-left:0}.ex h2{font-size:22px}}
+</style></head><body>
+<header class="top"><div class="brand">⚛ Exercices corrigés<small>useRef · useReducer · useContext</small></div><div class="filters"><button class="on" data-f="all">Tous</button><button data-f="useRef">useRef</button><button data-f="useReducer">useReducer</button><button data-f="useContext">useContext</button></div><div class="score" id="score"></div></header>
+<main><span class="tag">ENTRAÎNEMENT</span><h1>Exercices corrigés avec pièges</h1>
+<div class="lead">Chaque exercice contient un code qui <b>ne marche pas comme prévu</b>. Cherchez le piège avant d’ouvrir la correction.</div>
+<div class="panel"><h3>Comment travailler ?</h3><ol><li>Lisez la <b>situation</b> et le code.</li><li>Copiez le code dans votre projet Vite (voir le cours) pour <b>voir le bug</b> de vos yeux.</li><li>Cherchez la cause, puis cliquez sur <b>Voir la correction</b>.</li><li>Dites si vous aviez trouvé : le compteur en haut suit votre progression.</li></ol></div>
+<article class="ex" data-h="useRef" id="ex1"><div class="exh"><span class="exn">Exercice 1</span><span class="hk">useRef</span><span class="lv">★ Facile</span></div><h2>Le compteur qui ne bouge pas</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>Un élève écrit un compteur de clics avec <code>useRef</code>. Il clique 5 fois sur le bouton : l’écran affiche toujours <b>Clics : 0</b>.</p></div>
+<div class="filelabel">src/Compteur.jsx — code fourni (contient le piège)</div><pre><code>import { useRef } from 'react';
+
+export default function Compteur() {
+    const clics = useRef(0);
+    return (
+        &lt;div&gt;
+            &lt;h2&gt;Clics : {clics.current}&lt;/h2&gt;
+            &lt;button onClick={() =&gt; clics.current++}&gt;Cliquer&lt;/button&gt;
+        &lt;/div&gt;
+    );
+}</code></pre>
+<div class="ask"><b>❓ À vous :</b> Pourquoi l’écran ne change-t-il pas ? Corrigez.</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>Modifier <code>ref.current</code> <b>ne déclenche aucun nouvel affichage</b>. La valeur change bien en mémoire (vous le verriez avec <code>console.log</code>), mais React ne redessine pas le composant.</p></div>
+<div class="filelabel">src/Compteur.jsx — version corrigée</div><pre><code>import { useState } from 'react';
+
+export default function Compteur() {
+    const [clics, setClics] = useState(0);
+    return (
+        &lt;div&gt;
+            &lt;h2&gt;Clics : {clics}&lt;/h2&gt;
+            &lt;button onClick={() =&gt; setClics(clics + 1)}&gt;Cliquer&lt;/button&gt;
+        &lt;/div&gt;
+    );
+}</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p>Ce qui doit apparaître à l’écran va dans un <b>état</b> (<code>useState</code>). <code>useRef</code> sert aux valeurs <b>invisibles</b> (timer, élément HTML, valeur précédente).</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Affiché à l’écran → <code>useState</code>. Mémorisé mais invisible → <code>useRef</code>.</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="1">✅ Oui</button><button data-s="0" data-i="1" class="alt">🔁 À revoir</button></div></details></article><article class="ex" data-h="useRef" id="ex2"><div class="exh"><span class="exn">Exercice 2</span><span class="hk">useRef</span><span class="lv">★★ Moyen</span></div><h2>Le focus automatique qui plante</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>On veut que le champ de recherche reçoive le curseur dès l’ouverture de la page. Le site affiche une page blanche et la console indique : <code>Cannot read properties of null (reading 'focus')</code>.</p></div>
+<div class="filelabel">src/Recherche.jsx — code fourni (contient le piège)</div><pre><code>import { useRef } from 'react';
+
+export default function Recherche() {
+    const inputRef = useRef(null);
+    inputRef.current.focus();
+    return &lt;input ref={inputRef} placeholder="Rechercher" /&gt;;
+}</code></pre>
+<div class="ask"><b>❓ À vous :</b> Pourquoi <code>inputRef.current</code> vaut-il <code>null</code> ? Corrigez.</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>Au moment où la fonction s’exécute (le <b>rendu</b>), l’élément HTML n’existe pas encore : React ne le place dans <code>current</code> qu’<b>après</b> l’avoir affiché. On ne lit donc pas une ref pendant le rendu.</p></div>
+<div class="filelabel">src/Recherche.jsx — version corrigée</div><pre><code>import { useRef, useEffect } from 'react';
+
+export default function Recherche() {
+    const inputRef = useRef(null);
+
+    useEffect(() =&gt; {
+        inputRef.current.focus();
+    }, []);
+
+    return &lt;input ref={inputRef} placeholder="Rechercher" /&gt;;
+}</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p><code>useEffect</code> s’exécute <b>après</b> l’affichage : l’élément existe, <code>current</code> est rempli. Le <code>[]</code> signifie « une seule fois, au chargement ».</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Une ref qui pointe vers un élément HTML se lit dans un <b>événement</b> ou dans <code>useEffect</code>, jamais directement dans le rendu.</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="2">✅ Oui</button><button data-s="0" data-i="2" class="alt">🔁 À revoir</button></div></details></article><article class="ex" data-h="useRef" id="ex3"><div class="exh"><span class="exn">Exercice 3</span><span class="hk">useRef</span><span class="lv">★★★ Difficile</span></div><h2>Le chrono qu’on n’arrive pas à arrêter</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>Un chrono démarre bien avec « Démarrer », mais « Arrêter » ne l’arrête pas. En cliquant plusieurs fois sur « Démarrer », le chrono va même de plus en plus vite.</p></div>
+<div class="filelabel">src/Chrono.jsx — code fourni (contient le piège)</div><pre><code>import { useState } from 'react';
+
+export default function Chrono() {
+    const [secondes, setSecondes] = useState(0);
+    let timer = null;
+
+    function demarrer() {
+        timer = setInterval(() =&gt; setSecondes(s =&gt; s + 1), 1000);
+    }
+    function arreter() {
+        clearInterval(timer);
+    }
+
+    return (
+        &lt;div&gt;
+            &lt;h2&gt;{secondes} s&lt;/h2&gt;
+            &lt;button onClick={demarrer}&gt;Démarrer&lt;/button&gt;
+            &lt;button onClick={arreter}&gt;Arrêter&lt;/button&gt;
+        &lt;/div&gt;
+    );
+}</code></pre>
+<div class="ask"><b>❓ À vous :</b> Pourquoi <code>clearInterval(timer)</code> ne fait-il rien ? Corrigez, en empêchant aussi les doubles démarrages.</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>Une variable ordinaire (<code>let timer</code>) est <b>recréée à <code>null</code> à chaque affichage</b>. Quand le chrono avance, le composant se réaffiche : « Arrêter » voit un <code>timer</code> vide. Et chaque clic sur « Démarrer » crée un nouveau chrono sans arrêter l’ancien.</p></div>
+<div class="filelabel">src/Chrono.jsx — version corrigée</div><pre><code>import { useState, useRef } from 'react';
+
+export default function Chrono() {
+    const [secondes, setSecondes] = useState(0);
+    const timer = useRef(null);
+
+    function demarrer() {
+        if (timer.current) return;
+        timer.current = setInterval(() =&gt; setSecondes(s =&gt; s + 1), 1000);
+    }
+    function arreter() {
+        clearInterval(timer.current);
+        timer.current = null;
+    }
+
+    return (
+        &lt;div&gt;
+            &lt;h2&gt;{secondes} s&lt;/h2&gt;
+            &lt;button onClick={demarrer}&gt;Démarrer&lt;/button&gt;
+            &lt;button onClick={arreter}&gt;Arrêter&lt;/button&gt;
+        &lt;/div&gt;
+    );
+}</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p><code>useRef</code> conserve <b>la même boîte</b> d’un affichage à l’autre, sans provoquer d’affichage lui-même : parfait pour mémoriser l’identifiant d’un timer. La ligne <code>if (timer.current) return;</code> évite les chronos en double.</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Une valeur à retrouver plus tard mais sans l’afficher (timer, ancienne valeur) → <code>useRef</code>, pas une variable locale.</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="3">✅ Oui</button><button data-s="0" data-i="3" class="alt">🔁 À revoir</button></div></details></article><article class="ex" data-h="useReducer" id="ex4"><div class="exh"><span class="exn">Exercice 4</span><span class="hk">useReducer</span><span class="lv">★ Facile</span></div><h2>Le panier qui ne s’actualise pas</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>Le bouton « Ajouter » est cliqué, mais le nombre d’articles ne change pas à l’écran.</p></div>
+<div class="filelabel">src/reducers/panierReducer.js — code fourni (contient le piège)</div><pre><code>export function panierReducer(state, action) {
+    switch (action.type) {
+        case 'AJOUTER':
+            state.push(action.payload);
+            return state;
+        default:
+            return state;
+    }
+}</code></pre>
+<div class="ask"><b>❓ À vous :</b> Qu’est-ce qui empêche React de se réafficher ? Corrigez.</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>Le reducer <b>modifie l’ancien tableau</b> (<code>push</code>) puis renvoie <b>le même tableau</b>. React compare l’ancien et le nouvel état : c’est le même objet, donc il pense que rien n’a changé. En mode développement (StrictMode), le reducer est même exécuté deux fois : le produit risque d’être ajouté en double.</p></div>
+<div class="filelabel">src/reducers/panierReducer.js — version corrigée</div><pre><code>export function panierReducer(state, action) {
+    switch (action.type) {
+        case 'AJOUTER':
+            return [...state, action.payload];
+        default:
+            return state;
+    }
+}</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p><code>[...state, action.payload]</code> fabrique un <b>nouveau tableau</b> : React voit que l’état a changé et réaffiche.</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Un reducer ne modifie <b>jamais</b> <code>state</code> : il renvoie une <b>copie</b> modifiée (<code>[...state, x]</code>, <code>filter</code>, <code>{...state, a: 1}</code>).</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="4">✅ Oui</button><button data-s="0" data-i="4" class="alt">🔁 À revoir</button></div></details></article><article class="ex" data-h="useReducer" id="ex5"><div class="exh"><span class="exn">Exercice 5</span><span class="hk">useReducer</span><span class="lv">★ Facile</span></div><h2>Le bouton « + » qui ne fait rien</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>Aucune erreur dans la console, mais le compteur reste à 0 quand on clique sur « + ».</p></div>
+<div class="filelabel">src/App.jsx — code fourni (contient le piège)</div><pre><code>function reducer(state, action) {
+    switch (action.type) {
+        case 'incrementer': return state + 1;
+        default: return state;
+    }
+}
+
+export default function App() {
+    const [count, dispatch] = useReducer(reducer, 0);
+    return (
+        &lt;div&gt;
+            &lt;h2&gt;{count}&lt;/h2&gt;
+            &lt;button onClick={() =&gt; dispatch({ type: 'incrémenter' })}&gt;+&lt;/button&gt;
+        &lt;/div&gt;
+    );
+}</code></pre>
+<div class="ask"><b>❓ À vous :</b> Trouvez la différence qui explique le silence. Proposez une protection contre ce genre d’erreur.</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>Le <code>case</code> s’appelle <code>'incrementer'</code> (sans accent) mais l’action envoie <code>'incrémenter'</code> (avec accent). Aucun <code>case</code> ne correspond, donc le <code>default</code> renvoie l’état inchangé : <b>erreur silencieuse</b>.</p></div>
+<div class="filelabel">src/App.jsx — version corrigée</div><pre><code>function reducer(state, action) {
+    switch (action.type) {
+        case 'incrementer': return state + 1;
+        default:
+            throw new Error('Action inconnue : ' + action.type);
+    }
+}
+
+export default function App() {
+    const [count, dispatch] = useReducer(reducer, 0);
+    return (
+        &lt;div&gt;
+            &lt;h2&gt;{count}&lt;/h2&gt;
+            &lt;button onClick={() =&gt; dispatch({ type: 'incrementer' })}&gt;+&lt;/button&gt;
+        &lt;/div&gt;
+    );
+}</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p>On corrige l’orthographe, et on remplace <code>return state</code> par une <b>erreur explicite</b> dans le <code>default</code> : la prochaine faute de frappe sera signalée immédiatement dans la console au lieu de passer inaperçue.</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Évitez les « chaînes magiques » : une faute de frappe ne plante pas. Un <code>throw</code> dans le <code>default</code> rend les erreurs visibles.</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="5">✅ Oui</button><button data-s="0" data-i="5" class="alt">🔁 À revoir</button></div></details></article><article class="ex" data-h="useReducer" id="ex6"><div class="exh"><span class="exn">Exercice 6</span><span class="hk">useReducer</span><span class="lv">★★ Moyen</span></div><h2>Le panier toujours vide</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>Après un clic sur « Ajouter », le panier est toujours vide. Pourtant la ligne d’ajout est bien écrite.</p></div>
+<div class="filelabel">src/reducers/panierReducer.js — code fourni (contient le piège)</div><pre><code>export function panierReducer(state, action) {
+    switch (action.type) {
+        case 'AJOUTER':
+            [...state, action.payload];
+        case 'VIDER':
+            return [];
+        default:
+            return state;
+    }
+}</code></pre>
+<div class="ask"><b>❓ À vous :</b> Il y a <b>deux</b> erreurs. Lesquelles ?</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>1) La ligne d’ajout <b>calcule</b> un nouveau tableau mais ne le <b>renvoie pas</b> (il manque <code>return</code>). 2) Sans <code>return</code> ni <code>break</code>, l’exécution <b>« tombe » dans le case suivant</b> (<code>'VIDER'</code>) et renvoie <code>[]</code> : le panier est vidé juste après l’ajout.</p></div>
+<div class="filelabel">src/reducers/panierReducer.js — version corrigée</div><pre><code>export function panierReducer(state, action) {
+    switch (action.type) {
+        case 'AJOUTER':
+            return [...state, action.payload];
+        case 'VIDER':
+            return [];
+        default:
+            return state;
+    }
+}</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p>Chaque <code>case</code> d’un reducer doit se terminer par un <code>return</code> : il sort de la fonction et empêche de glisser dans le cas suivant.</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Un <code>case</code> sans <code>return</code> (ou <code>break</code>) continue dans le <code>case</code> d’après : c’est le piège classique du <code>switch</code>.</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="6">✅ Oui</button><button data-s="0" data-i="6" class="alt">🔁 À revoir</button></div></details></article><article class="ex" data-h="useReducer" id="ex7"><div class="exh"><span class="exn">Exercice 7</span><span class="hk">useReducer</span><span class="lv">★★ Moyen</span></div><h2>Le produit qui refuse d’être supprimé</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>Le bouton « Supprimer » ne retire aucun produit du panier. Aucune erreur affichée.</p></div>
+<div class="filelabel">src/App.jsx (extrait) — code fourni (contient le piège)</div><pre><code>// Dans le reducer
+case 'SUPPRIMER':
+    return state.filter(p =&gt; p.id !== action.payload);
+
+// Dans le composant
+&lt;button onClick={() =&gt; dispatch({ type: 'SUPPRIMER', id: p.id })}&gt;
+    Supprimer
+&lt;/button&gt;</code></pre>
+<div class="ask"><b>❓ À vous :</b> Où est l’incohérence entre l’action envoyée et le reducer ?</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>L’action transporte l’identifiant dans une propriété <code>id</code>, mais le reducer lit <code>action.payload</code>, qui vaut <code>undefined</code>. Comme aucun produit n’a l’id <code>undefined</code>, <code>filter</code> les garde <b>tous</b> : rien n’est supprimé, sans erreur.</p></div>
+<div class="filelabel">src/App.jsx (extrait) — version corrigée</div><pre><code>// Dans le reducer
+case 'SUPPRIMER':
+    return state.filter(p =&gt; p.id !== action.payload);
+
+// Dans le composant
+&lt;button onClick={() =&gt; dispatch({ type: 'SUPPRIMER', payload: p.id })}&gt;
+    Supprimer
+&lt;/button&gt;</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p>L’action et le reducer doivent utiliser <b>le même nom</b> de propriété. Convention : toujours <code>payload</code> pour la donnée transportée.</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Quand une action « ne fait rien » sans erreur, comparez ce que <code>dispatch</code> envoie et ce que le reducer lit (<code>console.log(action)</code>).</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="7">✅ Oui</button><button data-s="0" data-i="7" class="alt">🔁 À revoir</button></div></details></article><article class="ex" data-h="useReducer" id="ex8"><div class="exh"><span class="exn">Exercice 8</span><span class="hk">useReducer</span><span class="lv">★★★ Difficile</span></div><h2>05, 055, 0555… le total fou</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>Un champ permet de saisir un nombre à ajouter au total. On saisit 5 et on clique trois fois : le total affiche <b>055</b> puis <b>0555</b> au lieu de 15.</p></div>
+<div class="filelabel">src/App.jsx — code fourni (contient le piège)</div><pre><code>function reducer(state, action) {
+    switch (action.type) {
+        case 'ajouter': return state + action.payload;
+        default: return state;
+    }
+}
+
+export default function App() {
+    const [total, dispatch] = useReducer(reducer, 0);
+    const [valeur, setValeur] = useState('5');
+    return (
+        &lt;div&gt;
+            &lt;input value={valeur} onChange={e =&gt; setValeur(e.target.value)} /&gt;
+            &lt;button onClick={() =&gt; dispatch({ type: 'ajouter', payload: valeur })}&gt;
+                Ajouter
+            &lt;/button&gt;
+            &lt;h2&gt;Total : {total}&lt;/h2&gt;
+        &lt;/div&gt;
+    );
+}</code></pre>
+<div class="ask"><b>❓ À vous :</b> Pourquoi obtient-on du texte collé au lieu d’une addition ?</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>Un <code>&lt;input&gt;</code> fournit toujours du <b>texte</b>. <code>0 + '5'</code> donne le texte <code>'05'</code> (concaténation), puis <code>'05' + '5'</code> donne <code>'055'</code>.</p></div>
+<div class="filelabel">src/App.jsx — version corrigée</div><pre><code>&lt;button onClick={() =&gt; dispatch({ type: 'ajouter', payload: Number(valeur) })}&gt;
+    Ajouter
+&lt;/button&gt;</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p><code>Number(valeur)</code> convertit le texte en nombre avant de l’envoyer au reducer : <code>0 + 5</code> = 5, puis <code>5 + 5</code> = 10, etc. (Seule la ligne du bouton change.)</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Tout ce qui vient d’un champ de formulaire est du texte : convertissez avec <code>Number(...)</code> avant de calculer.</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="8">✅ Oui</button><button data-s="0" data-i="8" class="alt">🔁 À revoir</button></div></details></article><article class="ex" data-h="useContext" id="ex9"><div class="exh"><span class="exn">Exercice 9</span><span class="hk">useContext</span><span class="lv">★ Facile</span></div><h2>Cannot destructure property of null</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>Le composant <code>Panier</code> fait planter l’application : <code>Cannot destructure property 'state' of useContext(...) as it is null</code>.</p></div>
+<div class="filelabel">src/App.jsx — code fourni (contient le piège)</div><pre><code>export const PanierContext = createContext(null);
+
+export default function App() {
+    const [state, dispatch] = useReducer(panierReducer, []);
+    return (
+        &lt;&gt;
+            &lt;Catalogue /&gt;
+            &lt;Panier /&gt;
+        &lt;/&gt;
+    );
+}
+
+function Panier() {
+    const { state } = useContext(PanierContext);
+    return &lt;p&gt;Articles : {state.length}&lt;/p&gt;;
+}</code></pre>
+<div class="ask"><b>❓ À vous :</b> Que manque-t-il dans <code>App</code> ?</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>Les composants lisent le contexte, mais personne ne le <b>fournit</b> : il n’y a pas de <code>Provider</code>. Ils reçoivent donc la valeur par défaut, <code>null</code>, que l’on ne peut pas déstructurer.</p></div>
+<div class="filelabel">src/App.jsx — version corrigée</div><pre><code>export default function App() {
+    const [state, dispatch] = useReducer(panierReducer, []);
+    return (
+        &lt;PanierContext.Provider value={{ state, dispatch }}&gt;
+            &lt;Catalogue /&gt;
+            &lt;Panier /&gt;
+        &lt;/PanierContext.Provider&gt;
+    );
+}</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p>Le <code>Provider</code> doit <b>entourer</b> tous les composants qui utilisent le contexte, et recevoir la valeur à partager dans <code>value</code>.</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Erreur « of null » avec <code>useContext</code> → vérifiez qu’il existe un <code>Provider</code> <b>au-dessus</b> du composant.</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="9">✅ Oui</button><button data-s="0" data-i="9" class="alt">🔁 À revoir</button></div></details></article><article class="ex" data-h="useContext" id="ex10"><div class="exh"><span class="exn">Exercice 10</span><span class="hk">useContext</span><span class="lv">★★ Moyen</span></div><h2>Le nom qui disparaît</h2>
+<div class="panel"><h3>🧩 Situation</h3><p>Le titre affiche « Bonjour » sans le nom, et aucune erreur n’apparaît. Le bouton de changement de nom, lui, fonctionne.</p></div>
+<div class="filelabel">src/App.jsx — code fourni (contient le piège)</div><pre><code>function App() {
+    const [user, setUser] = useState('Ali');
+    return (
+        &lt;UserContext.Provider value={user, setUser}&gt;
+            &lt;Header /&gt;
+            &lt;Parametres /&gt;
+        &lt;/UserContext.Provider&gt;
+    );
+}
+
+function Header() {
+    const { user } = useContext(UserContext);
+    return &lt;h2&gt;Bonjour {user}&lt;/h2&gt;;
+}</code></pre>
+<div class="ask"><b>❓ À vous :</b> Que transmet réellement <code>value={user, setUser}</code> ?</div>
+<details class="corr"><summary>👁 Voir la correction</summary>
+<div class="trap"><b>⚠ Le piège</b><p>En JavaScript, <code>user, setUser</code> avec une virgule est l’<b>opérateur virgule</b> : il évalue les deux et ne garde que le <b>dernier</b>. Le contexte contient donc uniquement la fonction <code>setUser</code> ; <code>{ user }</code> est <code>undefined</code>. Pour partager deux valeurs, il faut un <b>objet</b>.</p></div>
+<div class="filelabel">src/App.jsx — version corrigée</div><pre><code>&lt;UserContext.Provider value={{ user, setUser }}&gt;</code></pre>
+<div class="expl"><h3>📖 Pourquoi ça marche</h3><p>Les <b>doubles accolades</b> : la première ouvre du JavaScript dans le JSX, la seconde crée l’<b>objet</b> <code>{ user, setUser }</code>.</p></div>
+<div class="ret"><b>🎯 À retenir :</b> Pour partager plusieurs valeurs : <code>value={{ a, b }}</code> (un objet), jamais <code>value={a, b}</code>.</div>
+<div class="self"><span>Avant de regarder, aviez-vous trouvé ?</span><button data-s="1" data-i="10">✅ Oui</button><button data-s="0" data-i="10" class="alt">🔁 À revoir</button></div></details></article>
+<h2 style="margin-top:50px">Récapitulatif des pièges</h2><div style="overflow:auto"><table><tr><th>#</th><th>Hook</th><th>Exercice</th><th>À retenir</th></tr><tr><td>1</td><td>useRef</td><td>Le compteur qui ne bouge pas</td><td>Affiché à l’écran → <code>useState</code>. Mémorisé mais invisible → <code>useRef</code>.</td></tr><tr><td>2</td><td>useRef</td><td>Le focus automatique qui plante</td><td>Une ref qui pointe vers un élément HTML se lit dans un <b>événement</b> ou dans <code>useEffect</code>, jamais directement dans le rendu.</td></tr><tr><td>3</td><td>useRef</td><td>Le chrono qu’on n’arrive pas à arrêter</td><td>Une valeur à retrouver plus tard mais sans l’afficher (timer, ancienne valeur) → <code>useRef</code>, pas une variable locale.</td></tr><tr><td>4</td><td>useReducer</td><td>Le panier qui ne s’actualise pas</td><td>Un reducer ne modifie <b>jamais</b> <code>state</code> : il renvoie une <b>copie</b> modifiée (<code>[...state, x]</code>, <code>filter</code>, <code>{...state, a: 1}</code>).</td></tr><tr><td>5</td><td>useReducer</td><td>Le bouton « + » qui ne fait rien</td><td>Évitez les « chaînes magiques » : une faute de frappe ne plante pas. Un <code>throw</code> dans le <code>default</code> rend les erreurs visibles.</td></tr><tr><td>6</td><td>useReducer</td><td>Le panier toujours vide</td><td>Un <code>case</code> sans <code>return</code> (ou <code>break</code>) continue dans le <code>case</code> d’après : c’est le piège classique du <code>switch</code>.</td></tr><tr><td>7</td><td>useReducer</td><td>Le produit qui refuse d’être supprimé</td><td>Quand une action « ne fait rien » sans erreur, comparez ce que <code>dispatch</code> envoie et ce que le reducer lit (<code>console.log(action)</code>).</td></tr><tr><td>8</td><td>useReducer</td><td>05, 055, 0555… le total fou</td><td>Tout ce qui vient d’un champ de formulaire est du texte : convertissez avec <code>Number(...)</code> avant de calculer.</td></tr><tr><td>9</td><td>useContext</td><td>Cannot destructure property of null</td><td>Erreur « of null » avec <code>useContext</code> → vérifiez qu’il existe un <code>Provider</code> <b>au-dessus</b> du composant.</td></tr><tr><td>10</td><td>useContext</td><td>Le nom qui disparaît</td><td>Pour partager plusieurs valeurs : <code>value={{ a, b }}</code> (un objet), jamais <code>value={a, b}</code>.</td></tr></table></div>
+<p class="note">Les extraits JSX sont à tester dans un projet React (Vite).</p></main><script>const $=s=>document.querySelector(s);
+document.querySelectorAll('.filters button').forEach(b=>b.onclick=()=>{document.querySelectorAll('.filters button').forEach(x=>x.classList.toggle('on',x===b));const f=b.dataset.f;document.querySelectorAll('.ex').forEach(e=>e.classList.toggle('hid',f!=='all'&&e.dataset.h!==f))});
+let R={};try{R=JSON.parse(localStorage.getItem('exHooks')||'{}')}catch(e){}
+function paint(){const n=Object.keys(R).length,ok=Object.values(R).filter(v=>v===1).length;$('#score').textContent='Trouvés : '+ok+' / '+n+' corrigés · total '+document.querySelectorAll('.ex').length;document.querySelectorAll('.self button').forEach(b=>b.classList.toggle('done',R[b.dataset.i]===+b.dataset.s))}
+document.querySelectorAll('.self button').forEach(b=>b.onclick=()=>{R[b.dataset.i]=+b.dataset.s;try{localStorage.setItem('exHooks',JSON.stringify(R))}catch(e){}paint()});paint();
+
+const tokens=/(\/\/[^\n]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|\b(?:import|from|const|let|function|return|switch|case|default|export)\b|\b\d+\b|\b\w+(?=\())/g;document.querySelectorAll('pre code').forEach(el=>{let s=el.textContent,last=0;el.textContent='';for(const m of s.matchAll(tokens)){el.append(document.createTextNode(s.slice(last,m.index)));let span=document.createElement('span');let t=m[0];span.className=t.startsWith('//')?'comment':/^["']/.test(t)?'str':/^\d/.test(t)?'num':/^(import|from|const|let|function|return|switch|case|default|export)$/.test(t)?'kw':'fn';span.textContent=t;el.append(span);last=m.index+t.length}el.append(document.createTextNode(s.slice(last)))});</script></body></html>

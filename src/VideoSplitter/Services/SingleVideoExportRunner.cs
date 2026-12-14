@@ -374,7 +374,8 @@ internal sealed class SingleVideoExportRunner
 
             if (exitCode != 0
                 && useFilterFile
-                && stderrTail.Contains("Unrecognized option '/filter_complex'", StringComparison.OrdinalIgnoreCase))
+                && (stderrTail.Contains("Unrecognized option '/filter_complex'", StringComparison.OrdinalIgnoreCase)
+                    || stderrTail.Contains("Option '/filter_complex' not found", StringComparison.OrdinalIgnoreCase)))
             {
                 int flagIndex = args.IndexOf("-/filter_complex");
                 if (flagIndex >= 0)

@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>React — JSX, props, listes et formulaires : tutoriel TP interactif</title><style>:root{--bg:#f4f7fc;--card:#fff;--ink:#14253c;--muted:#536781;--blue:#2563eb;--navy:#122b4e;--line:#dce5f2;--good:#157347;--bad:#b42337;--amber:#b7791f;--pale:#ebf2ff;--sky:#dbe8ff}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.62 system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+header{background:linear-gradient(120deg,#0f2748,#2152b8 60%,#3b82f6);color:#fff;padding:46px max(20px,calc((100vw - 1080px)/2)) 40px;position:relative;overflow:hidden}
+header:after{content:"";position:absolute;right:-60px;top:-60px;width:320px;height:320px;border-radius:50%;background:radial-gradient(circle,#ffffff26,#ffffff00 70%)}
+header h1{font-size:clamp(28px,5vw,44px);line-height:1.14;margin:8px 0}
+header p{max-width:760px;color:#dfeaff}
+.eyebrow{text-transform:uppercase;letter-spacing:.13em;font-size:12px;font-weight:800;color:#bed7ff}
+.pill{display:inline-block;border:1px solid #bacbec;border-radius:100px;padding:2px 10px;color:#2a4d8f;font-size:12px;font-weight:700;background:#fff}
+header .pill{background:#ffffff1f;color:#fff;border-color:#ffffff66}
+nav{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--line);box-shadow:0 2px 8px #1727470e}
+nav .in{max-width:1080px;margin:auto;display:flex;gap:6px;overflow-x:auto;padding:9px 14px}
+nav a{white-space:nowrap;text-decoration:none;color:#273d66;padding:6px 12px;border-radius:8px;font-size:.88rem;font-weight:650}
+nav a:hover,nav a.on{background:var(--pale);color:var(--blue)}
+main{max-width:1080px;margin:26px auto;padding:0 18px 80px}
+section{scroll-margin-top:70px;margin:0 0 26px;background:#fff;border:1px solid var(--line);border-radius:17px;padding:26px;box-shadow:0 4px 17px #172a4e08}
+h2{font-size:1.65rem;line-height:1.25;margin:0 0 14px;color:var(--navy)}
+h3{font-size:1.15rem;margin:22px 0 8px;color:var(--navy)}
+p{margin:9px 0 13px}
+code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+code:not(pre code){background:#eef3fb;padding:2px 5px;border-radius:4px;font-size:.9em}
+.cw{position:relative;margin:14px 0}
+.cw .t{font-size:12px;font-weight:700;color:#5b72a0;margin:0 0 4px;letter-spacing:.04em;text-transform:uppercase}
+pre.code{margin:0;background:#10203a;color:#e7f0ff;border-radius:11px;padding:15px 16px;overflow:auto;font:13px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;tab-size:2;white-space:pre}
+pre.code .k{color:#8ab4ff}pre.code .s{color:#9be9a8}pre.code .c{color:#7f93b2;font-style:italic}pre.code .f{color:#ffcf7a}pre.code .n{color:#f7a8c4}
+pre.code .ln{display:block;padding:0 6px;margin:0 -6px;border-radius:5px;transition:background .25s}
+pre.code .ln.on{background:#2f5fd0;box-shadow:inset 3px 0 0 #ffd36b}
+.cp{position:absolute;top:22px;right:8px;font-size:12px;padding:3px 9px;border-radius:6px;border:1px solid #3a5a96;background:#18305a;color:#dce8ff;cursor:pointer;margin:0}
+.tip,.warn,.good{border-left:4px solid var(--blue);background:#eef5ff;padding:12px 16px;margin:15px 0;border-radius:0 9px 9px 0}
+.warn{border-color:#e59a25;background:#fff7e8}.good{border-color:var(--good);background:#edf8f2}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.card3{border:1px solid var(--line);border-radius:14px;padding:16px;background:linear-gradient(180deg,#fff,#f5f9ff)}
+.card3 svg{width:100%;height:92px;display:block;margin-bottom:6px}
+.card3 h3{margin:4px 0}
+.demo{background:#f6f9ff;border:1px solid #cbd9f0;border-radius:13px;padding:17px;margin:16px 0}
+.demo>.dt{font-weight:800;color:var(--navy);margin:0 0 8px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dt .badge{font-size:11px;background:var(--blue);color:#fff;border-radius:20px;padding:2px 9px;letter-spacing:.05em;text-transform:uppercase}
+button{font:inherit;cursor:pointer;border:0;background:var(--blue);color:#fff;padding:9px 14px;border-radius:9px;font-weight:700;margin:4px 5px 4px 0;transition:transform .08s,filter .15s}
+button:hover:not(:disabled){filter:brightness(.92)}button:active:not(:disabled){transform:scale(.97)}
+button.sec{background:#fff;color:var(--navy);border:1px solid #a9bdd7}button.dng{background:#ab3143}button:disabled{opacity:.45;cursor:not-allowed}
+button.on{background:var(--navy)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+label.chk{display:inline-flex;gap:7px;align-items:center;cursor:pointer;font-size:14px;margin:4px 12px 4px 0}
+select,input[type=text],input[type=number]{font:inherit;padding:8px 10px;border:1px solid #b8c7db;border-radius:8px;background:#fff;color:var(--ink)}
+input[type=text]{width:100%;max-width:320px}
+.out{font-family:ui-monospace,monospace;font-size:13px;background:#e8f0ff;padding:10px 12px;border-radius:8px;min-height:42px;white-space:pre-wrap;margin:10px 0}
+.trace{background:#10203a;color:#e5efff;border-radius:10px;padding:10px 13px;font:12.5px/1.6 ui-monospace,monospace;max-height:190px;overflow:auto;min-height:56px;margin:10px 0}
+.trace div{border-bottom:1px solid #ffffff1c;padding:2px 0}.trace .e{color:#ff9aa6}.trace .ok{color:#8be8b0}.trace .w{color:#ffd36b}
+.big{font-size:38px;font-weight:800;line-height:1.3;color:#174ba1}
+.stat{display:inline-flex;flex-direction:column;align-items:center;background:#fff;border:1px solid var(--line);border-radius:10px;padding:6px 12px;margin:4px 6px 4px 0;min-width:84px}
+.stat b{font-size:22px;color:#174ba1}.stat span{font-size:11px;color:var(--muted);text-align:center}
+.flash{animation:fl .9s ease}
+@keyframes fl{0%{background:#ffd36b;transform:scale(1.18)}100%{background:transparent;transform:scale(1)}}
+.stat.flash{animation:flb .9s ease}@keyframes flb{0%{background:#ffd36b;transform:scale(1.12)}100%{background:#fff;transform:scale(1)}}
+svg text{font-family:system-ui,-apple-system,'Segoe UI',sans-serif}
+.node rect{fill:#fff;stroke:#4a74d9;stroke-width:2;transition:fill .35s,stroke .35s}
+.node text{font-size:13px;font-weight:700;fill:#14346b;text-anchor:middle;pointer-events:none;transition:fill .35s}
+.node.dark rect{fill:#122b4e;stroke:#9ec0ff}.node.dark text{fill:#fff}
+.node.relay rect{fill:#fff0d1;stroke:#e59a25}.node.cons rect{stroke:#157347;stroke-dasharray:0}
+.node small{font-size:10.5px}
+.edge{stroke:#9db4e3;stroke-width:2;fill:none}
+.tag{display:inline-block;border-radius:20px;padding:2px 11px;font-size:12px;font-weight:800;background:var(--sky);color:#1c4aa6}
+.tag.d{background:#122b4e;color:#fff}.tag.b{background:#2563eb;color:#fff}.tag.g{background:#e8eaef;color:#4a5668}
+.tl{display:flex;gap:10px;overflow-x:auto;padding:6px 2px 10px;min-height:128px}
+.snap{flex:none;width:150px;border:1px solid #b9cdf2;background:#fff;border-radius:11px;padding:8px 10px;font-size:13px;animation:pop .45s ease}
+.snap b{color:#174ba1}.snap .h{font-weight:800;color:var(--navy);margin-bottom:4px}
+@keyframes pop{0%{transform:translateY(12px) scale(.9);opacity:0}100%{transform:none;opacity:1}}
+.refbox{display:inline-block;border:2px dashed #e59a25;background:#fff7e8;border-radius:12px;padding:10px 16px;font-family:ui-monospace,monospace;font-weight:700;color:#7a4c00;margin:4px 0}
+.cmp{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}
+.cmp th,.cmp td{border-bottom:1px solid var(--line);text-align:left;padding:9px 8px;vertical-align:top}.cmp th{background:#eef4ff}
+.comp{border:2px solid #b6caf0;background:#fff;border-radius:11px;padding:8px 12px;margin:8px 0 8px 18px;position:relative;transition:border-color .3s,background .3s}
+.comp.cons{border-color:#157347;background:#f4fbf7}.comp .nm{font-weight:800;color:var(--navy)}
+.comp .rc{float:right;font-size:12px;color:var(--muted)}
+.comp .rc b{display:inline-block;min-width:24px;text-align:center;border-radius:6px;padding:0 6px;color:#174ba1;background:#e7efff}
+.root{margin-left:0}
+.sc{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 0;border-bottom:1px solid var(--line)}.sc:last-child{border:0}
+.sc .q{flex:1 1 260px}.sc .fb{flex:1 1 100%;font-size:14px;padding:6px 10px;border-radius:8px;background:#f1f6ff}
+.sc .fb.ok{background:#e6f6ee;color:#0e5a38}.sc .fb.ko{background:#fdecef;color:#8b1f2f}
+.items{display:flex;gap:8px;flex-wrap:wrap}
+.item{display:flex;align-items:center;gap:8px;border:1px solid var(--line);background:#fff;border-radius:10px;padding:6px 10px}
+.cart{width:100%;font-size:14px;border-collapse:collapse}.cart td,.cart th{padding:5px 6px;border-bottom:1px solid var(--line);text-align:left}
+input[type=range]{width:100%;accent-color:var(--blue)}
+.progress{height:9px;background:#e4eaf3;border-radius:10px;overflow:hidden}.progress>div{height:100%;width:0;background:var(--blue);transition:width .2s}
+.q{padding:19px 0;border-bottom:1px solid var(--line)}.q:last-child{border-bottom:0}
+.q .qt{font-weight:800;margin:3px 0 8px}.q .part{font-size:11px;font-weight:800;color:#2a56b9;background:var(--pale);padding:2px 9px;border-radius:20px;margin-left:8px}
+.q label.o{display:block;border:1px solid var(--line);padding:10px 12px;margin:7px 0;border-radius:9px;cursor:pointer;line-height:1.4}
+.q label.o:has(input:checked){border-color:#3971e5;background:#eff5ff}.q label.o input{margin-right:8px;accent-color:var(--blue)}
+.q label.o.right{border-color:var(--good);background:#e6f6ee}.q label.o.wrong{border-color:var(--bad);background:#fdecef}
+.fbk{margin:12px 0 0;border-radius:10px;padding:13px 15px;border-left:4px solid #668ee8;background:#f3f7ff}
+.fbk.correct{border-color:var(--good);background:#edf8f2}.fbk.incorrect{border-color:var(--bad);background:#fff1f2}.fbk p{margin:6px 0}
+.score{padding:22px;background:linear-gradient(135deg,#e9f1ff,#f8fbff);border:1px solid #bcd0f5;border-radius:14px;margin:18px 0}
+.score .big{font-size:50px}
+.hidden{display:none!important}
+details{border:1px solid var(--line);border-radius:10px;padding:10px 14px;margin:10px 0;background:#fff}summary{cursor:pointer;font-weight:700;color:var(--navy)}
+.steps{counter-reset:s;list-style:none;padding:0}.steps li{counter-increment:s;display:flex;gap:11px;margin:9px 0}
+.steps li:before{content:counter(s);flex:none;width:26px;height:26px;border-radius:50%;background:#e4edff;color:#1f55b8;display:grid;place-items:center;font-weight:800;font-size:13px}
+.msg{font-size:14px;color:var(--bad);font-weight:700;margin:8px 0}
+footer{font-size:13px;color:var(--muted);padding:12px 0}a{color:#175acc}
+@media(max-width:700px){.cmp{display:block;overflow-x:auto}.cmp td,.cmp th{min-width:130px}section{padding:18px}header{padding:34px 20px}.big{font-size:32px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+@media print{header,nav,.no-print,button{display:none!important}section{break-inside:avoid;box-shadow:none}.fbk{display:block!important}}
+.oneliner{background:linear-gradient(120deg,#e8f0ff,#f4f8ff);border:1px solid #bcd0f5;border-radius:12px;padding:13px 16px;margin:12px 0;font-size:1.04rem}
+.oneliner b{color:#174ba1}
+.analogy{display:flex;gap:12px;align-items:flex-start;background:#fff9e8;border:1px solid #f0d99a;border-radius:12px;padding:12px 16px;margin:12px 0}
+.analogy .ic{font-size:26px;line-height:1.2}
+.observe{background:#edf8f2;border:1px solid #b9e3cd;border-radius:10px;padding:10px 14px;margin:10px 0;font-size:15px}
+.observe b:first-child{color:#0e5a38}
+.recap{background:#122b4e;color:#e8f0ff;border-radius:13px;padding:14px 18px;margin:20px 0 4px}
+.recap h4{margin:0 0 6px;color:#fff;font-size:1rem}.recap ol{margin:6px 0 0;padding-left:20px}.recap li{margin:4px 0}.recap code{background:#ffffff1f!important;color:#fff}
+.gloss{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:12px;margin:12px 0}
+.gloss div{border:1px solid var(--line);border-radius:11px;padding:11px 14px;background:#f8fbff}.gloss b{color:#174ba1;display:block}
+.easy{background:#fff9e8;border-radius:8px;padding:8px 11px}
+.steps small{display:block;color:var(--muted);margin-top:2px}
+.bw{border:1px solid #9db6e6;border-radius:12px;overflow:hidden;background:#fff;box-shadow:0 4px 14px #1b3a8a1a;margin:10px 0}
+.bw .bar{display:flex;gap:6px;align-items:center;background:#e8eefb;padding:8px 10px;border-bottom:1px solid #cbd9f0}
+.bw .bar button{padding:4px 10px}.bw .host{font-size:13px;color:#536781;white-space:nowrap}
+.bw .url{flex:1;min-width:80px;font-family:ui-monospace,Consolas,monospace;padding:5px 8px;border:1px solid #9db6e6;border-radius:7px}
+.bw .view{padding:14px;min-height:150px;position:relative}
+.menu{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;border-bottom:1px solid #e1e9f7;padding-bottom:9px}
+.menu a,.lk{color:#2152b8;text-decoration:none;padding:5px 11px;border-radius:8px;cursor:pointer;font-weight:600;border:1px solid transparent;display:inline-block}
+.menu a:hover,.lk:hover{background:#eaf1ff}.menu a.active{background:#2152b8;color:#fff}
+.pg{background:#f4f8ff;border-radius:10px;padding:12px 14px;margin-top:8px}
+.rtable{width:100%;border-collapse:collapse;font-size:14px;margin:10px 0}.rtable td,.rtable th{border:1px solid var(--line);padding:6px 9px;text-align:left}
+.rtable tr.hit td{background:#dcf5e7;font-weight:700}.rtable th{background:#eef3fc}
+.ov{position:absolute;inset:0;background:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;color:#2152b8;z-index:3}
+.stack{list-style:none;padding:0;margin:8px 0;font-family:ui-monospace,Consolas,monospace;font-size:13px}
+.stack li{padding:4px 9px;border:1px solid var(--line);border-radius:6px;margin:3px 0;background:#fff}.stack li.cur{background:#2152b8;color:#fff;font-weight:700}
+.nb{border:2px solid #2152b8;border-radius:10px;margin:6px 0;background:#fff}.nb .nb{border-color:#3b82f6;background:#f4f8ff}.nb .nb .nb{border-color:#7aa7f5;background:#fff}
+.nh{background:#e8eefb;padding:4px 9px;font-weight:700;font-size:13px;font-family:ui-monospace,Consolas,monospace;display:flex;justify-content:space-between}
+.mt{background:#ffb020;color:#4a2c00;border-radius:10px;padding:0 8px;font-size:12px}.nc{padding:8px 10px}
+.outlet{border:2px dashed #3b82f6;border-radius:8px;padding:6px 8px;margin-top:8px;position:relative}.ot{position:absolute;top:-10px;left:8px;background:#fff;padding:0 5px;font-size:11px;color:#2152b8;font-family:ui-monospace,monospace}
+.pbox{background:#122b4e;color:#e8f0ff;border-radius:9px;padding:9px 12px;font-family:ui-monospace,Consolas,monospace;font-size:13px;margin:8px 0;word-break:break-all}
+.lg{font-family:ui-monospace,Consolas,monospace;font-size:12.5px;color:#273d66;max-height:120px;overflow:auto;background:#fff;border:1px solid var(--line);border-radius:8px;padding:6px 9px}
+.ok{color:#157347;font-weight:700}.ko{color:#b3261e;font-weight:700}
+.pv{background:#fff;border:1px solid #cbd9f0;border-radius:11px;padding:14px;margin:10px 0;min-height:70px}
+.prof{display:flex;gap:12px;align-items:center}.av{width:46px;height:46px;border-radius:50%;color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;font-size:17px}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#16a34a;margin-right:5px}
+.frm{border:2px solid #2152b8;border-radius:11px;overflow:hidden}.frm>.ft{background:#2152b8;color:#fff;padding:5px 11px;font-weight:700}.frm>.fb{padding:10px 12px}
+.slot{border:2px dashed #ffb020;border-radius:8px;padding:8px;background:#fff9e8}
+.cs{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:8px 0;background:#fff}
+.cs .bd{border-left:4px solid #b3261e;background:#fdecea}.cs .gd{border-left:4px solid #157347;background:#e8f6ee}
+.cs pre{margin:6px 0;padding:8px 10px;font-size:12.5px;overflow:auto;white-space:pre-wrap;border-radius:6px}
+.klist{list-style:none;padding:0;margin:8px 0}.klist li{display:flex;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--line);border-radius:8px;margin:4px 0;background:#fff}
+.klist .kb{font-family:ui-monospace,monospace;font-size:12px;background:#eaf1ff;color:#174ba1;border-radius:6px;padding:1px 7px;min-width:62px;text-align:center}
+.klist li.new{animation:nw .9s}@keyframes nw{from{background:#ffe9b0}to{background:#fff}}
+.frow{margin:8px 0}.frow label{display:block;font-weight:600;font-size:14px}.frow input[type=text],.frow input[type=email],.frow input[type=password],.frow input[type=number]{width:100%;max-width:340px;padding:7px 9px;border:1px solid #9db6e6;border-radius:8px}
+.frow input.bad{border-color:#b3261e;background:#fdecea}.er{color:#b3261e;font-size:13px;min-height:16px}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:12px}
+.two>div{border:1px solid var(--line);border-radius:11px;padding:12px;background:#fff}
+.zero{outline:2px dashed #b3261e;outline-offset:2px}
+</style></head><body><header>
+<div class="eyebrow">React · Tutoriel TP interactif · les fondamentaux</div>
+<h1>JSX, props, listes et <span style="color:#bcd4ff">formulaires</span></h1>
+<p>Les bases que l'on survole trop vite et qui expliquent la moitié des bugs : écrire du JSX, passer des props et des children, afficher ou cacher selon une condition, afficher une liste avec <code style="background:#ffffff22;color:#fff">key</code>, et gérer un formulaire (contrôlé ou non). Chaque notion : des mots simples, une image, du code commenté, une simulation, puis une évaluation sur 20.</p>
+<span class="pill">100 % autonome · hors ligne · aucune donnée envoyée</span>
+</header>
+<nav aria-label="Navigation du tutoriel"><div class="in">
+<a href="#vocab">Vocabulaire</a><a href="#p1">1. JSX, composants, props</a><a href="#p2">2. Conditions &amp; listes</a><a href="#p3">3. Formulaires</a><a href="#tp">4. TP guidé</a><a href="#pieges">5. Pièges</a><a href="#quiz">6. Évaluation /20</a>
+</div></nav>
+<main>
+
+<section id="vocab">
+<h2>Avant de commencer : 8 mots à connaître</h2>
+<div class="gloss">
+<div><b>JSX</b>Une écriture qui ressemble à du HTML, placée <i>dans</i> du JavaScript. C'est ainsi que l'on décrit l'interface.</div>
+<div><b>Composant</b>Une fonction dont le nom commence par une <u>majuscule</u> et qui renvoie du JSX. Une brique réutilisable.</div>
+<div><b>Props</b>Les « arguments » d'un composant, donnés par le parent. Ils sont en <u>lecture seule</u>.</div>
+<div><b>children</b>Ce qu'on écrit <i>entre</i> la balise ouvrante et fermante d'un composant.</div>
+<div><b>Rendu conditionnel</b>Afficher une chose ou une autre selon une condition (connecté ou non…).</div>
+<div><b>key</b>Une étiquette unique sur chaque élément d'une liste, pour que React les reconnaisse d'un rendu à l'autre.</div>
+<div><b>Composant contrôlé</b>Un champ dont la valeur est gardée <i>dans l'état React</i>.</div>
+<div><b>Composant non contrôlé</b>Un champ dont la valeur reste <i>dans la page</i> ; on la lit au besoin avec une ref.</div>
+</div>
+</section>
+
+<section id="p1">
+<h2>1. JSX, composants et props</h2>
+<div class="oneliner"><b>En une phrase :</b> un composant est une <b>fonction qui reçoit des props et renvoie du JSX</b> ; le parent lui « passe » des informations comme des attributs HTML.</div>
+<div class="analogy"><span class="ic">🍪</span><div><b>L'image à retenir : le moule à gâteaux.</b> Le composant est le moule (la forme est fixe). Les props sont les ingrédients que vous choisissez à chaque fois (chocolat, vanille…). Même moule, gâteaux différents. Et une fois le gâteau fait, on ne change plus ses ingrédients : les props sont en lecture seule.</div></div>
+
+<h3>1.1 Les 6 règles du JSX</h3>
+<ol class="steps">
+<li><div><b>Un seul élément racine</b> par composant.<small>Sinon, enveloppez dans un fragment <code>&lt;&gt; … &lt;/&gt;</code>.</small></div></li>
+<li><div><b>Toutes les balises se ferment</b> : <code>&lt;input /&gt;</code>, <code>&lt;img /&gt;</code>.</div></li>
+<li><div><b>Les attributs s'écrivent en camelCase</b> : <code>className</code>, <code>htmlFor</code>, <code>onClick</code>.</div></li>
+<li><div><b>Les accolades <code>{ }</code></b> ouvrent une fenêtre vers JavaScript : <code>&lt;p&gt;{nom}&lt;/p&gt;</code>.<small>On y met une <i>expression</i> (une valeur), pas une instruction comme <code>if</code>.</small></div></li>
+<li><div><b>Le style est un objet</b> : <code>style={{ color: 'red' }}</code> (deux paires d'accolades : JS, puis objet).</div></li>
+<li><div><b>Un composant commence par une majuscule</b> : <code>&lt;Carte /&gt;</code>. En minuscule, React cherche une balise HTML.</div></li>
+</ol>
+<h3>1.2 Simulation : détecteur d'erreurs JSX</h3>
+<p>Voici six erreurs classiques. Pour chacune, essayez de deviner le problème, puis cliquez pour voir la correction.</p>
+<div class="demo"><p class="dt"><span class="badge">Simulation</span> Six pièges du JSX</p><div id="jsxCases"></div></div>
+
+<h3>1.3 Les props : donner des informations à un composant</h3>
+<script type="text/plain" class="src" data-title="Profil.jsx — lisez les commentaires">// Le composant reçoit UN objet "props". On le décompose directement : { nom, role, enLigne }
+function Profil({ nom, role, enLigne = false }) {   // = false : valeur par défaut
+  return (
+    <div className="profil">
+      <h3>{nom}</h3>
+      <p>{role}</p>
+      {enLigne && <span>🟢 en ligne</span>}   {/* affiché seulement si enLigne est vrai */}
+    </div>
+  );
+}
+
+// Le parent passe les props comme des attributs :
+<Profil nom="Sara" role="Étudiante" enLigne={true} />
+//        ↑ texte : des guillemets      ↑ autre chose qu'un texte : des accolades
+//          (booléen, nombre, tableau, fonction…)</script>
+<p>Modifiez les props à gauche : le composant (à droite) et le code du parent se mettent à jour.</p>
+<div class="demo"><p class="dt"><span class="badge">Simulation</span> Le bac à sable des props</p>
+<div class="two"><div>
+<div class="frow"><label for="pNom">nom (texte)</label><input type="text" id="pNom" value="Sara"></div>
+<div class="frow"><label for="pRole">role (texte)</label><input type="text" id="pRole" value="Étudiante"></div>
+<div class="frow"><label for="pColor">couleur</label><select id="pColor"><option>blue</option><option>green</option><option>orange</option><option>purple</option></select></div>
+<label class="chk"><input type="checkbox" id="pOnline" checked> enLigne (booléen)</label>
+</div><div><div class="pv" id="pPrev"></div></div></div>
+<div class="pbox" id="pCode"></div><div class="pbox" id="pProps"></div></div>
+<div class="observe"><b>👀 À observer.</b> Les textes ont des <b>guillemets</b>, le booléen a des <b>accolades</b>. La seconde boîte montre l'objet <code>props</code> reçu par le composant : il n'a aucun moyen de le modifier, seul le parent le peut.</div>
+
+<h3>1.4 children : ce qu'on écrit entre les balises</h3>
+<div class="analogy"><span class="ic">🎁</span><div><b>L'image : la boîte cadeau.</b> Le composant <code>Cadre</code> est la boîte (titre, bordure). <code>children</code> est le cadeau que vous glissez dedans : n'importe quoi, du texte, un bouton, une liste.</div></div>
+<script type="text/plain" class="src" data-title="Cadre.jsx — lisez les commentaires">// "children" est une prop spéciale : tout ce qui est écrit ENTRE les balises
+function Cadre({ titre, children }) {
+  return (
+    <section className="cadre">
+      <h3>{titre}</h3>
+      <div>{children}</div>   {/* ← le contenu du parent arrive ICI */}
+    </section>
+  );
+}
+
+// Utilisation : le contenu entre les balises devient "children"
+<Cadre titre="Mes notes">
+  <p>Réviser React</p>
+  <button>Terminé</button>
+</Cadre></script>
+<div class="demo"><p class="dt"><span class="badge">Simulation</span> Changer le <code>children</code></p>
+<div class="row"><b>Contenu :</b><select id="chSel"><option value="texte">du texte</option><option value="bouton">un bouton</option><option value="liste">une liste</option></select><label class="chk"><input type="checkbox" id="chTitre" checked> passer la prop <code>titre</code></label></div>
+<div class="pv" id="chPrev"></div><div class="pbox" id="chCode"></div></div>
+<div class="observe"><b>👀 À observer.</b> Le cadre ne change pas, seul son <i>contenu</i> change. La zone orange est l'emplacement de <code>{children}</code>. Décochez le titre : une prop manquante vaut <code>undefined</code> et n'affiche rien.</div>
+<div class="recap"><h4>✅ À retenir en 3 points</h4><ol><li>JSX : une racine, balises fermées, <code>className</code>, <code>{ }</code> pour le JavaScript, composants en <b>Majuscule</b>.</li><li>Props = arguments en <b>lecture seule</b> ; textes entre guillemets, le reste entre accolades.</li><li><code>children</code> = ce qui est écrit entre les balises ; on l'affiche avec <code>{children}</code>.</li></ol></div>
+</section>
+
+<section id="p2">
+<h2>2. Rendu conditionnel et listes</h2>
+<div class="oneliner"><b>En une phrase :</b> en JSX, on n'écrit pas <code>if</code> dans le balisage : on utilise <code>&amp;&amp;</code>, le ternaire <code>? :</code> ou un <code>return</code> anticipé ; et on transforme un tableau en éléments avec <code>.map()</code> <b>et une key</b>.</div>
+<h3>2.1 Trois façons d'afficher selon une condition</h3>
+<table class="cmp"><thead><tr><th>Technique</th><th>Écriture</th><th>Quand l'utiliser</th></tr></thead><tbody>
+<tr><td><b><code>&amp;&amp;</code></b></td><td><code>{connecte &amp;&amp; &lt;Bienvenue /&gt;}</code></td><td>Afficher <b>ou rien</b></td></tr>
+<tr><td><b>Ternaire</b></td><td><code>{connecte ? &lt;Bienvenue /&gt; : &lt;Connexion /&gt;}</code></td><td>Afficher <b>l'un ou l'autre</b></td></tr>
+<tr><td><b><code>return</code> anticipé</b></td><td><code>if (!connecte) return &lt;Connexion /&gt;;</code></td><td>Cas à traiter <b>avant</b> tout le reste</td></tr>
+</tbody></table>
+<div class="analogy"><span class="ic">🚦</span><div><b>L'image : le feu tricolore.</b> Selon la valeur de la condition (vrai ou faux), l'écran « choisit » ce qu'il montre. Mais attention à un piège avec <code>&amp;&amp;</code> : si la partie gauche est <code>0</code>, React <b>affiche le 0</b>.</div></div>
+<script type="text/plain" class="src" data-title="Messagerie.jsx — lisez les commentaires">function Messagerie({ connecte, nb }) {
+  // return anticipé : si pas connecté, on s'arrête ici
+  if (!connecte) return <p>Veuillez vous connecter.</p>;
+
+  return (
+    <div>
+      {/* ternaire : l'un OU l'autre */}
+      {nb > 0 ? <strong>{nb} nouveau(x) message(s)</strong> : <span>Aucun message</span>}
+
+      {/* && : afficher OU rien. Avec un nombre, comparez toujours : nb > 0 */}
+      {nb > 0 && <Badge valeur={nb} />}
+
+      {/* ⚠ PIÈGE : si nb vaut 0, React affiche "0" à l'écran ! */}
+      {nb && <Badge valeur={nb} />}
+    </div>
+  );
+}</script>
+<div class="demo"><p class="dt"><span class="badge">Simulation</span> Conditions et piège du zéro</p>
+<div class="row"><label class="chk"><input type="checkbox" id="cCo" checked> connecte</label><label>nb <input type="number" id="cNb" value="0" min="0" max="99" style="width:70px"></label>
+<select id="cTech" aria-label="Technique"><option value="and">{nb &amp;&amp; &lt;Badge /&gt;}  (piège)</option><option value="andfix">{nb &gt; 0 &amp;&amp; &lt;Badge /&gt;}</option><option value="ternary">ternaire</option><option value="early">return anticipé</option></select></div>
+<div class="pv" id="cPrev"></div><div class="pbox" id="cCode"></div></div>
+<div class="observe"><b>👀 À observer.</b> Avec « <code>{nb &amp;&amp; …}</code> » et <code>nb = 0</code>, un <b>« 0 » apparaît</b> (entouré en rouge) : en JavaScript, <code>0 &amp;&amp; x</code> vaut <code>0</code>, et React sait afficher un nombre. Choisissez <code>nb &gt; 0 &amp;&amp;</code> : le problème disparaît. Décochez « connecte » avec le <code>return</code> anticipé.</div>
+
+<h3>2.2 Afficher une liste avec map et key</h3>
+<div class="oneliner"><b>En une phrase :</b> <code>.map()</code> transforme chaque donnée en un élément JSX ; la <code>key</code> est la <b>carte d'identité</b> de chaque élément.</div>
+<div class="analogy"><span class="ic">🪪</span><div><b>L'image : les badges d'un colloque.</b> Sans badge, l'organisateur ne sait pas qui est qui si on mélange la file : il juge par la <i>position</i>. Avec un badge unique, il reconnaît chaque personne, où qu'elle soit. La <code>key</code>, c'est le badge.</div></div>
+<script type="text/plain" class="src" data-title="Liste.jsx — lisez les commentaires">const produits = [
+  { id: 1, nom: 'Clavier' },
+  { id: 2, nom: 'Souris' },
+  { id: 3, nom: 'Écran' },
+];
+
+function Liste() {
+  return (
+    <ul>
+      {/* map renvoie un tableau d'éléments <li> */}
+      {produits.map(p => (
+        // key : unique parmi les frères, stable, et vient des DONNÉES (l'id)
+        <li key={p.id}>{p.nom}</li>
+      ))}
+    </ul>
+  );
+}
+
+// ❌ À éviter : key={index} si la liste peut changer d'ordre ou s'allonger
+// ❌ À éviter : key={Math.random()} → un nouvel identifiant à chaque rendu</script>
+<p><b>Pourquoi la key est obligatoire ?</b> Quand la liste change, React compare l'ancienne et la nouvelle. Sans identité fiable, il se repère à la <i>position</i> : il peut alors <b>réutiliser le mauvais élément</b> (et son texte tapé, son focus, son état). Essayez : tapez un texte dans chaque ligne, puis cliquez sur « Ajouter en haut » avec chaque mode.</p>
+<div class="demo"><p class="dt"><span class="badge">Simulation</span> <code>key=id</code> contre <code>key=index</code></p>
+<div class="row"><label for="kMode"><b>key =</b></label><select id="kMode"><option value="id">p.id (recommandé)</option><option value="index">index</option><option value="none">aucune key</option></select>
+<button id="kAdd" type="button">+ Ajouter en haut</button><button id="kDel" type="button" class="dng">Supprimer le premier</button><button id="kRev" type="button" class="sec">Inverser</button><button id="kReset" type="button" class="sec">Réinitialiser</button></div>
+<ul class="klist" id="kList"></ul>
+<span class="stat"><b id="kMounts">3</b><span>éléments créés (montés)</span></span>
+<p class="msg hidden" id="kWarn" role="status">⚠ Warning: Each child in a list should have a unique "key" prop.</p></div>
+<div class="observe"><b>👀 À observer.</b> Tapez « A », « B », « C » dans les trois champs. Avec <b>key = id</b> : inversez ou ajoutez en haut, chaque texte <b>suit son produit</b>. Avec <b>key = index</b> : le texte reste à sa <b>position</b> et se retrouve sur le mauvais produit. Sans key, React affiche un avertissement et se comporte comme avec l'index.</div>
+<div class="recap"><h4>✅ À retenir en 3 points</h4><ol><li><code>&amp;&amp;</code> = afficher ou rien (avec un nombre : <code>nb &gt; 0 &amp;&amp;</code>) ; ternaire = l'un ou l'autre ; <code>return</code> anticipé pour les cas spéciaux.</li><li>Liste : <code>tableau.map(x =&gt; &lt;Truc key={x.id} … /&gt;)</code>, la key sur l'élément <b>le plus externe</b> du map.</li><li>key : <b>unique</b> parmi les frères, <b>stable</b>, issue des données. Évitez l'index (si la liste bouge) et <code>Math.random()</code>.</li></ol></div>
+</section>
+
+<section id="p3">
+<h2>3. Les formulaires : contrôlés ou non</h2>
+<div class="oneliner"><b>En une phrase :</b> dans un champ <b>contrôlé</b>, React détient la valeur (état) ; dans un champ <b>non contrôlé</b>, c'est la page qui la détient et on la lit avec une <code>ref</code>.</div>
+<div class="analogy"><span class="ic">📋</span><div><b>L'image : le secrétaire contre le coffre.</b> <i>Contrôlé</i> : un secrétaire (React) recopie <u>chaque lettre</u> que vous tapez et vous la montre ; il peut la corriger au passage. <i>Non contrôlé</i> : vous écrivez dans un coffre (la page) ; le secrétaire ne l'ouvre qu'à la fin, quand vous cliquez sur « envoyer ».</div></div>
+<h3>3.1 Les deux écritures</h3>
+<script type="text/plain" class="src" data-title="Contrôlé et non contrôlé — lisez les commentaires">// ---------- CONTRÔLÉ : la valeur vit dans l'état ----------
+function Controle() {
+  const [nom, setNom] = useState('');
+  return (
+    <input
+      value={nom}                           // le champ AFFICHE l'état
+      onChange={e => setNom(e.target.value)} // et chaque frappe met l'état à jour
+    />
+    // Chaque frappe = un nouveau rendu. React connaît toujours la valeur.
+  );
+}
+
+// ---------- NON CONTRÔLÉ : la valeur vit dans la page ----------
+function NonControle() {
+  const inputRef = useRef(null);
+  function envoyer() {
+    alert(inputRef.current.value);   // on LIT le champ seulement au moment utile
+  }
+  return (
+    <>
+      <input ref={inputRef} defaultValue="Sara" />   {/* defaultValue = départ, pas value */}
+      <button onClick={envoyer}>Envoyer</button>
+    </>
+  );
+}</script>
+<div class="demo"><p class="dt"><span class="badge">Simulation</span> Deux champs, deux philosophies</p>
+<div class="two"><div><b>Contrôlé</b> <code>value</code> + <code>onChange</code>
+<div class="frow"><input type="text" id="fcIn" aria-label="Champ contrôlé" placeholder="Tapez ici…"></div>
+<label class="chk"><input type="checkbox" id="fcUp"> forcer les majuscules (possible car on contrôle)</label>
+<div class="row"><span class="stat"><b id="fcRen">1</b><span>rendus</span></span><button id="fcFill" type="button" class="sec">Remplir par le code</button></div>
+<div class="pbox" id="fcState"></div></div>
+<div><b>Non contrôlé</b> <code>ref</code> + <code>defaultValue</code>
+<div class="frow"><input type="text" id="fuIn" aria-label="Champ non contrôlé" placeholder="Tapez ici…"></div>
+<div class="row"><span class="stat"><b id="fuRen">1</b><span>rendus</span></span><button id="fuFill" type="button" class="sec">Remplir par le code</button><button id="fuRead" type="button">Lire (ref.current.value)</button></div>
+<div class="pbox" id="fuOut">(rien lu pour l'instant)</div></div></div></div>
+<div class="observe"><b>👀 À observer.</b> Tapez 5 lettres dans chaque champ. Le compteur de rendus du champ contrôlé monte à chaque frappe ; l'autre reste à <b>1</b>, car React n'est pas prévenu. Le champ non contrôlé ne dit sa valeur que sur demande (bouton « Lire »). Cochez « majuscules » : seul un champ contrôlé peut transformer la saisie.</div>
+<table class="cmp"><thead><tr><th></th><th>Contrôlé</th><th>Non contrôlé</th></tr></thead><tbody>
+<tr><td><b>Où est la valeur ?</b></td><td>Dans l'état React</td><td>Dans le DOM (la page)</td></tr>
+<tr><td><b>Lecture</b></td><td><code>nom</code> (à tout moment)</td><td><code>ref.current.value</code> (sur demande)</td></tr>
+<tr><td><b>Valeur de départ</b></td><td><code>useState('…')</code></td><td><code>defaultValue="…"</code></td></tr>
+<tr><td><b>Pour</b></td><td>Validation en direct, transformer la saisie, activer/désactiver un bouton</td><td>Formulaire simple, champ fichier, focus, intégrer une bibliothèque</td></tr>
+</tbody></table>
+
+<h3>3.2 Valider un formulaire</h3>
+<p>Valider, c'est vérifier les champs avant l'envoi. Le moment choisi compte : valider à <b>chaque frappe</b> est vite agaçant (« e-mail invalide » dès la première lettre). Valider à la <b>perte de focus</b> ou à l'<b>envoi</b> est plus agréable.</p>
+<script type="text/plain" class="src" data-title="Inscription.jsx — lisez les commentaires">function Inscription() {
+  const [email, setEmail] = useState('');
+  const [erreur, setErreur] = useState('');
+  const emailRef = useRef(null);          // pour redonner le focus
+
+  function valider(valeur) {
+    if (!/^\S+@\S+\.\S+$/.test(valeur)) return "Adresse e-mail invalide";
+    return '';                            // chaîne vide = pas d'erreur
+  }
+
+  function handleSubmit(e) {
+    e.preventDefault();                   // 1. empêche le rechargement de la page
+    const msg = valider(email);
+    setErreur(msg);
+    if (msg) {                            // 2. s'il y a une erreur…
+      emailRef.current.focus();           //    on met le curseur dans le champ fautif
+      return;
+    }
+    envoyerAuServeur({ email });          // 3. sinon on envoie
+  }
+
+  return (
+    <form onSubmit={handleSubmit}>
+      <input ref={emailRef} value={email} onChange={e => setEmail(e.target.value)} />
+      {erreur && <p role="alert">{erreur}</p>}   {/* && : message seulement s'il y a erreur */}
+      <button type="submit">S'inscrire</button>
+    </form>
+  );
+}</script>
+<div class="demo"><p class="dt"><span class="badge">Simulation</span> Formulaire d'inscription validé</p>
+<div class="row"><b>Valider :</b><select id="vMode" aria-label="Moment de validation"><option value="change">à chaque frappe (onChange)</option><option value="blur" selected>à la perte de focus (onBlur)</option><option value="submit">à l'envoi (onSubmit)</option></select><label class="chk"><input type="checkbox" id="vFocus" checked> focus sur le premier champ en erreur (<code>ref.focus()</code>)</label></div>
+<form id="vForm" novalidate>
+<div class="frow"><label for="vNom">Nom (2 lettres minimum)</label><input type="text" id="vNom" autocomplete="off"><div class="er" id="eNom"></div></div>
+<div class="frow"><label for="vMail">E-mail</label><input type="email" id="vMail" autocomplete="off"><div class="er" id="eMail"></div></div>
+<div class="frow"><label for="vPwd">Mot de passe (8 caractères minimum)</label><input type="password" id="vPwd" autocomplete="new-password"><div class="er" id="ePwd"></div></div>
+<div class="frow"><label for="vAge">Âge (18 à 99)</label><input type="number" id="vAge"><div class="er" id="eAge"></div></div>
+<div class="frow"><label class="chk"><input type="checkbox" id="vCgu"> J'accepte les conditions</label><div class="er" id="eCgu"></div></div>
+<div class="row"><button type="submit" id="vSend">S'inscrire</button><button type="button" id="vClear" class="sec">Réinitialiser</button></div></form>
+<div class="pbox" id="vOut">Formulaire non envoyé.</div></div>
+<div class="observe"><b>👀 À observer.</b> Essayez les trois modes en tapant « a » dans l'e-mail. En mode « à chaque frappe », l'erreur s'affiche tout de suite ; en mode « perte de focus », seulement quand vous quittez le champ. Cliquez sur « S'inscrire » à vide : tous les messages s'affichent et le <b>curseur saute au premier champ fautif</b> grâce à la ref. Remplissez correctement : l'objet envoyé s'affiche.</div>
+<div class="recap"><h4>✅ À retenir en 3 points</h4><ol><li>Contrôlé = <code>value</code> + <code>onChange</code> (état à chaque frappe). Non contrôlé = <code>ref</code> + <code>defaultValue</code> (lecture à la demande).</li><li>Toujours <code>e.preventDefault()</code> dans <code>onSubmit</code>, sinon la page se recharge.</li><li>Validez à la perte de focus ou à l'envoi, affichez l'erreur avec <code>&amp;&amp;</code>, et utilisez <code>ref.current.focus()</code> pour guider l'utilisateur.</li></ol></div>
+</section>
+
+<section id="tp">
+<h2>4. TP guidé : un carnet de contacts</h2>
+<p>Dans un projet React, construisez ce petit carnet. Cochez chaque étape terminée.</p>
+<div class="demo"><div class="progress"><div id="tpBar"></div></div><p id="tpTxt" style="font-size:13px;color:var(--muted)">0 étape sur 7 terminée.</p>
+<ol class="steps"><li><div><label><input type="checkbox" class="tpc"> <b>Composant <code>Contact</code></b> avec les props <code>nom</code>, <code>email</code>, <code>favori</code> (valeur par défaut <code>false</code>).</label></div></li>
+<li><div><label><input type="checkbox" class="tpc"> <b>Composant <code>Carte</code></b> qui affiche son <code>children</code> dans un cadre avec un <code>titre</code>.</label></div></li>
+<li><div><label><input type="checkbox" class="tpc"> <b>Liste</b> : tableau d'objets avec un <code>id</code>, affiché avec <code>map</code> et <code>key={c.id}</code>.</label></div></li>
+<li><div><label><input type="checkbox" class="tpc"> <b>Rendu conditionnel</b> : étoile ⭐ si favori (<code>&amp;&amp;</code>) ; message « Aucun contact » si la liste est vide (ternaire).</label></div></li>
+<li><div><label><input type="checkbox" class="tpc"> <b>Formulaire contrôlé</b> d'ajout (nom + e-mail) avec <code>useState</code>.</label></div></li>
+<li><div><label><input type="checkbox" class="tpc"> <b>Validation</b> à l'envoi + <code>e.preventDefault()</code> + message d'erreur.</label></div></li>
+<li><div><label><input type="checkbox" class="tpc"> <b>useRef</b> : remettre le focus dans le champ « nom » après l'ajout.</label></div></li></ol></div>
+<script type="text/plain" class="src" data-title="Solution (App.jsx)">import { useState, useRef } from 'react';
+
+function Carte({ titre, children }) {
+  return <section><h3>{titre}</h3>{children}</section>;
+}
+
+function Contact({ nom, email, favori = false }) {
+  return <li>{favori && '⭐ '}{nom} — {email}</li>;
+}
+
+export default function App() {
+  const [contacts, setContacts] = useState([
+    { id: 1, nom: 'Sara', email: 'sara@exemple.ma', favori: true },
+  ]);
+  const [nom, setNom] = useState('');
+  const [email, setEmail] = useState('');
+  const [erreur, setErreur] = useState('');
+  const nomRef = useRef(null);
+
+  function ajouter(e) {
+    e.preventDefault();
+    if (nom.trim().length < 2 || !/^\S+@\S+\.\S+$/.test(email)) {
+      setErreur('Nom (2 lettres min.) et e-mail valides requis.');
+      return;
+    }
+    // On crée un NOUVEAU tableau (jamais de push sur l'état)
+    setContacts([...contacts, { id: Date.now(), nom, email, favori: false }]);
+    setNom(''); setEmail(''); setErreur('');
+    nomRef.current.focus();
+  }
+
+  return (
+    <Carte titre="Mon carnet">
+      {contacts.length === 0
+        ? <p>Aucun contact.</p>
+        : <ul>{contacts.map(c => <Contact key={c.id} {...c} />)}</ul>}
+
+      <form onSubmit={ajouter}>
+        <input ref={nomRef} value={nom} onChange={e => setNom(e.target.value)} placeholder="Nom" />
+        <input value={email} onChange={e => setEmail(e.target.value)} placeholder="E-mail" />
+        <button>Ajouter</button>
+        {erreur && <p role="alert">{erreur}</p>}
+      </form>
+    </Carte>
+  );
+}</script>
+</section>
+
+<section id="pieges">
+<h2>5. Les pièges classiques</h2>
+<table class="cmp"><thead><tr><th>Le piège</th><th>Ce qui se passe</th><th>La solution</th></tr></thead><tbody>
+<tr><td><code>class="…"</code> en JSX</td><td>Avertissement : la classe n'est pas appliquée comme prévu</td><td><code>className</code></td></tr>
+<tr><td>Deux éléments racines</td><td>Erreur « Adjacent JSX elements must be wrapped »</td><td>Fragment <code>&lt;&gt;…&lt;/&gt;</code></td></tr>
+<tr><td>Modifier une prop</td><td>Interdit : les props sont en lecture seule</td><td>Le parent change l'état et repasse la prop</td></tr>
+<tr><td><code>&lt;carte /&gt;</code> en minuscule</td><td>React cherche une balise HTML <code>carte</code></td><td><code>&lt;Carte /&gt;</code></td></tr>
+<tr><td><code>{nb &amp;&amp; …}</code> avec <code>nb = 0</code></td><td>Un « 0 » s'affiche</td><td><code>nb &gt; 0 &amp;&amp; …</code></td></tr>
+<tr><td>Pas de <code>key</code> dans un map</td><td>Avertissement + mauvaises réutilisations</td><td><code>key={item.id}</code></td></tr>
+<tr><td><code>key={index}</code> / <code>Math.random()</code></td><td>Textes qui sautent d'une ligne ; tout est recréé à chaque rendu</td><td>Un id stable issu des données</td></tr>
+<tr><td><code>value</code> sans <code>onChange</code></td><td>Champ figé (lecture seule) + avertissement</td><td>Ajouter <code>onChange</code>, ou utiliser <code>defaultValue</code></td></tr>
+<tr><td>Oublier <code>e.preventDefault()</code></td><td>La page se recharge à l'envoi</td><td>L'appeler en premier dans <code>onSubmit</code></td></tr>
+<tr><td><code>state.push(x)</code></td><td>L'écran ne se met pas à jour (mutation)</td><td><code>setListe([...liste, x])</code></td></tr>
+</tbody></table>
+</section>
+
+<section id="quiz">
+<h2>6. Évaluation finale — 20 questions, note sur 20</h2>
+<p>Une seule réponse par question (1 point chacune). Les propositions sont mélangées à chaque chargement. Après validation, sous chaque question : la <b>bonne réponse</b>, une explication <b>« En clair »</b> en une phrase, puis l'explication détaillée et la règle à retenir.</p>
+<div class="demo"><label for="student"><b>Nom et prénom de l'étudiant</b> (facultatif)</label><br><input type="text" id="student" placeholder="Ex. Sara El Amrani" autocomplete="name"><p style="font-size:13px;color:var(--muted)" id="qStatus">0 question sur 20 traitée.</p><div class="progress"><div id="qBar"></div></div></div>
+<div id="questions"></div>
+<p class="msg hidden" id="qMsg" role="alert"></p>
+<div class="no-print"><button id="qSubmit">Valider mon évaluation</button><button id="qRestart" class="sec">Recommencer</button></div>
+<div id="results" class="hidden" aria-live="polite"></div>
+</section>
+
+<section id="sources">
+<h2>Références officielles</h2>
+<ul><li><a href="https://react.dev/learn/writing-markup-with-jsx" target="_blank" rel="noopener">Writing Markup with JSX</a> · <a href="https://react.dev/learn/passing-props-to-a-component" target="_blank" rel="noopener">Passing Props to a Component</a></li>
+<li><a href="https://react.dev/learn/conditional-rendering" target="_blank" rel="noopener">Conditional Rendering</a> · <a href="https://react.dev/learn/rendering-lists" target="_blank" rel="noopener">Rendering Lists</a></li>
+<li><a href="https://react.dev/reference/react-dom/components/input" target="_blank" rel="noopener">&lt;input&gt; (contrôlé / non contrôlé)</a> · <a href="https://react.dev/learn/reacting-to-input-with-state" target="_blank" rel="noopener">Reacting to Input with State</a></li></ul>
+<p style="font-size:13px;color:var(--muted)">Les simulations sont écrites en JavaScript natif pour fonctionner hors connexion : elles reproduisent le comportement de React sans l'exécuter.</p>
+</section>
+<footer>Support pédagogique — React : JSX, props, rendu conditionnel, listes et formulaires.</footer>
+</main>
+<script>(function () {
+'use strict';
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function bump(el) { el.textContent = (+el.textContent) + 1; flash(el.parentNode.classList.contains('stat') ? el.parentNode : el); }
+function flash(el) { el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash'); }
+function setNum(el, v) { el.textContent = v; flash(el.parentNode.classList.contains('stat') ? el.parentNode : el); }
+
+/* ---------- coloration syntaxique légère ---------- */
+const KW = /^(import|from|export|default|function|const|let|return|if|else|switch|case|break|new|null|true|false|throw|class|undefined|async|await)$/;
+function hl(src) {
+  const re = /(\/\/[^\n]*)|(\{\/\*[\s\S]*?\*\/\})|('(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`)|\b([A-Za-z_$][\w$]*)\b|(\b\d+(?:\.\d+)?\b)/g;
+  let out = '', last = 0, m;
+  while ((m = re.exec(src))) {
+    out += esc(src.slice(last, m.index));
+    const t = m[0];
+    if (m[1] || m[2]) out += '<span class="c">' + esc(t) + '</span>';
+    else if (m[3]) out += '<span class="s">' + esc(t) + '</span>';
+    else if (m[4]) {
+      if (KW.test(t)) out += '<span class="k">' + t + '</span>';
+      else if (/^use[A-Z]/.test(t) ) out += '<span class="f">' + t + '</span>';
+      else out += esc(t);
+    } else out += '<span class="n">' + t + '</span>';
+    last = m.index + t.length;
+  }
+  return out + esc(src.slice(last));
+}
+function hlLines(src) {
+  return src.split('\n').map(l => {
+    const m = /case '(\w+)'/.exec(l);
+    return '<span class="ln"' + (m ? ' data-k="' + m[1] + '"' : '') + '>' + (hl(l) || ' ') + '</span>';
+  }).join('');
+}
+function copyText(txt, btn) {
+  const done = () => { const o = btn.textContent; btn.textContent = 'Copié ✓'; setTimeout(() => { btn.textContent = o; }, 1300); };
+  const fb = () => { try { const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); document.execCommand('copy'); document.body.removeChild(ta); done(); } catch (e) { btn.textContent = 'Sélectionnez le code'; } };
+  try { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, fb); else fb(); } catch (e) { fb(); }
+}
+function codeBlock(code, title, lines) {
+  const w = document.createElement('div'); w.className = 'cw';
+  w.innerHTML = (title ? '<div class="t">' + esc(title) + '</div>' : '') + '<button class="cp" type="button">Copier</button><pre class="code"></pre>';
+  $('pre', w).innerHTML = lines ? hlLines(code) : hl(code);
+  $('.cp', w).onclick = e => copyText(code, e.currentTarget);
+  return w;
+}
+$$('script.src').forEach(s => { s.parentNode.insertBefore(codeBlock(s.textContent.replace(/^\n/, '').replace(/\s+$/, ''), s.dataset.title), s.nextSibling); });
+
+/* ---------- navigation : section active ---------- */
+(function () {
+  const links = $$('nav a'), secs = links.map(a => $(a.getAttribute('href')));
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver(es => { es.forEach(e => { if (e.isIntersecting) { links.forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + e.target.id)); } }); }, { rootMargin: '-45% 0px -50% 0px' });
+    secs.forEach(s => s && io.observe(s));
+  }
+})();
+
+
+/* ---- 1.2 erreurs JSX ---- */
+(function () {
+  const root = $('#jsxCases'); if (!root) return;
+  const C = [
+    ['Deux racines', "return (\n  <h1>Titre</h1>\n  <p>Texte</p>\n);", "return (\n  <>\n    <h1>Titre</h1>\n    <p>Texte</p>\n  </>\n);", 'Un composant ne renvoie qu’UN élément. On enveloppe dans un fragment <>…</>.'],
+    ['class au lieu de className', '<div class="carte">…</div>', '<div className="carte">…</div>', 'class est un mot réservé de JavaScript. En JSX on écrit className (et htmlFor pour label).'],
+    ['Balise non fermée', '<input type="text">\n<img src="a.png">', '<input type="text" />\n<img src="a.png" />', 'En JSX, toute balise doit être fermée, même celles qui n’ont pas de contenu : on termine par />.'],
+    ['style en texte', '<p style="color: red">…</p>', "<p style={{ color: 'red' }}>…</p>", 'style attend un objet JavaScript. Premières accolades : on passe en JS ; secondes : l’objet lui-même.'],
+    ['if dans les accolades', "<p>{ if (ok) 'Oui' else 'Non' }</p>", "<p>{ ok ? 'Oui' : 'Non' }</p>", 'Entre accolades, on met une expression (une valeur). if est une instruction : on utilise le ternaire ou &&.'],
+    ['Composant en minuscule', '<carte nom="Sara" />', '<Carte nom="Sara" />', 'Une minuscule désigne une balise HTML. Un composant commence toujours par une majuscule.']
+  ];
+  root.innerHTML = C.map((c, i) => '<div class="cs"><b>' + (i + 1) + '. ' + esc(c[0]) + '</b><pre class="bd">' + esc(c[1]) + '</pre><button type="button" class="sec jb" data-i="' + i + '">Voir la correction</button><div class="jr" id="jr' + i + '"></div></div>').join('');
+  root.addEventListener('click', e => {
+    const b = e.target.closest('.jb'); if (!b) return; const i = +b.dataset.i, d = $('#jr' + i);
+    if (d.innerHTML) { d.innerHTML = ''; b.textContent = 'Voir la correction'; return; }
+    d.innerHTML = '<pre class="gd">' + esc(C[i][2]) + '</pre><p style="margin:4px 0">' + esc(C[i][3]) + '</p>'; b.textContent = 'Masquer';
+  });
+})();
+
+/* ---- 1.3 props ---- */
+(function () {
+  if (!$('#pNom')) return;
+  const cols = { blue: '#2563eb', green: '#16a34a', orange: '#ea7a0c', purple: '#7c3aed' };
+  function up() {
+    const nom = $('#pNom').value, role = $('#pRole').value, col = $('#pColor').value, on = $('#pOnline').checked;
+    const ini = nom.trim().split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase() || '?';
+    $('#pPrev').innerHTML = '<div class="prof"><div class="av" style="background:' + cols[col] + '">' + esc(ini) + '</div><div><b>' + esc(nom) + '</b><br><span style="color:#536781">' + esc(role) + '</span>' + (on ? '<br><span><span class="dot"></span>en ligne</span>' : '') + '</div></div>';
+    $('#pCode').textContent = '<Profil\n  nom="' + nom + '"\n  role="' + role + '"\n  couleur="' + col + '"\n  enLigne={' + on + '}\n/>';
+    $('#pProps').textContent = 'props = { nom: ' + JSON.stringify(nom) + ', role: ' + JSON.stringify(role) + ', couleur: "' + col + '", enLigne: ' + on + ' }   // lecture seule';
+  }
+  ['#pNom', '#pRole', '#pColor', '#pOnline'].forEach(s => $(s).addEventListener('input', up)); $('#pOnline').addEventListener('change', up); up();
+})();
+
+/* ---- 1.4 children ---- */
+(function () {
+  if (!$('#chSel')) return;
+  const C = { texte: ['<p style="margin:0">Réviser React ce soir.</p>', '<p>Réviser React ce soir.</p>'], bouton: ['<button type="button" class="sec">Terminé ✓</button>', '<button>Terminé ✓</button>'], liste: ['<ul style="margin:0;padding-left:18px"><li>JSX</li><li>Props</li></ul>', '<ul>\n    <li>JSX</li>\n    <li>Props</li>\n  </ul>'] };
+  function up() {
+    const k = $('#chSel').value, t = $('#chTitre').checked;
+    $('#chPrev').innerHTML = '<div class="frm">' + (t ? '<div class="ft">Mes notes</div>' : '') + '<div class="fb"><div class="slot"><small style="color:#7a4c00">{children}</small><br>' + C[k][0] + '</div></div></div>';
+    $('#chCode').textContent = '<Cadre' + (t ? ' titre="Mes notes"' : '') + '>\n  ' + C[k][1] + '\n</Cadre>\n\n// dans Cadre : props = { ' + (t ? 'titre: "Mes notes", ' : '') + 'children: <' + { texte: 'p', bouton: 'button', liste: 'ul' }[k] + ' … /> }';
+  }
+  $('#chSel').onchange = up; $('#chTitre').onchange = up; up();
+})();
+
+/* ---- 2.1 conditions ---- */
+(function () {
+  if (!$('#cTech')) return;
+  function up() {
+    const co = $('#cCo').checked, nb = Math.max(0, +$('#cNb').value || 0), t = $('#cTech').value; let h = '', code = '';
+    if (t === 'early') { code = 'if (!connecte) return <p>Veuillez vous connecter.</p>;\nreturn <p>{nb} message(s)</p>;'; h = co ? '<p style="margin:0">' + nb + ' message(s)</p>' : '<p style="margin:0">Veuillez vous connecter.</p>'; }
+    else if (!co) { h = '<p style="margin:0">Veuillez vous connecter.</p>'; code = '// connecte = false → la page de connexion est affichée'; }
+    else if (t === 'and') { code = '{nb && <Badge valeur={nb} />}'; h = nb ? '<span class="tag">🔔 ' + nb + '</span>' : '<span class="zero">0</span> <small class="ko">← React affiche le zéro !</small>'; }
+    else if (t === 'andfix') { code = '{nb > 0 && <Badge valeur={nb} />}'; h = nb > 0 ? '<span class="tag">🔔 ' + nb + '</span>' : '<small style="color:#536781">(rien n’est affiché)</small>'; }
+    else { code = '{nb > 0\n  ? <strong>{nb} nouveau(x) message(s)</strong>\n  : <span>Aucun message</span>}'; h = nb > 0 ? '<strong>' + nb + ' nouveau(x) message(s)</strong>' : '<span>Aucun message</span>'; }
+    $('#cPrev').innerHTML = h; $('#cCode').textContent = code + '\n// connecte = ' + co + ', nb = ' + nb;
+  }
+  ['#cCo', '#cNb', '#cTech'].forEach(s => { $(s).addEventListener('input', up); $(s).addEventListener('change', up); }); up();
+})();
+
+/* ---- 2.2 listes et key ---- */
+(function () {
+  const ul = $('#kList'); if (!ul) return;
+  let items, nextId, typed, mounted, mounts;
+  function reset() { items = [{ id: 1, nom: 'Clavier' }, { id: 2, nom: 'Souris' }, { id: 3, nom: 'Écran' }]; nextId = 4; typed = {}; mounted = {}; mounts = 0; render(); }
+  const NAMES = ['Casque', 'Webcam', 'Tapis', 'Hub USB', 'Micro', 'Câble'];
+  function keyOf(it, i) { return $('#kMode').value === 'id' ? 'id' + it.id : 'i' + i; }
+  function render() {
+    const keys = items.map(keyOf); const fresh = {};
+    keys.forEach(k => { if (!mounted[k]) { mounts++; fresh[k] = true; } });
+    Object.keys(typed).forEach(k => { if (keys.indexOf(k) < 0) delete typed[k]; });
+    mounted = {}; keys.forEach(k => mounted[k] = true);
+    const none = $('#kMode').value === 'none';
+    ul.innerHTML = items.map((it, i) => '<li class="' + (fresh[keys[i]] ? 'new' : '') + '"><span class="kb">' + (none ? 'key=∅' : 'key=' + (keys[i].slice(0, 1) === 'i' && keys[i][1] !== 'd' ? keys[i].slice(1) : keys[i].slice(2))) + '</span><b style="min-width:80px">' + esc(it.nom) + '</b><input type="text" data-k="' + keys[i] + '" value="' + esc(typed[keys[i]] || '') + '" aria-label="Note pour ' + esc(it.nom) + '" placeholder="votre note…"></li>').join('');
+    $('#kMounts').textContent = mounts; $('#kWarn').classList.toggle('hidden', !none);
+  }
+  ul.addEventListener('input', e => { if (e.target.dataset.k) typed[e.target.dataset.k] = e.target.value; });
+  $('#kAdd').onclick = () => { items.unshift({ id: nextId, nom: NAMES[(nextId - 4) % NAMES.length] }); nextId++; render(); };
+  $('#kDel').onclick = () => { items.shift(); render(); };
+  $('#kRev').onclick = () => { items.reverse(); render(); };
+  $('#kReset').onclick = reset; $('#kMode').onchange = () => { typed = {}; mounted = {}; mounts = 0; render(); };
+  reset();
+  window.__k = { get typed() { return typed; } };
+})();
+
+/* ---- 3.1 contrôlé / non contrôlé ---- */
+(function () {
+  if (!$('#fcIn')) return;
+  let ren = 1, val = '';
+  const show = () => { $('#fcRen').textContent = ren; $('#fcState').textContent = 'const [nom, setNom] = useState(' + JSON.stringify(val) + ')'; };
+  const set = v => { val = $('#fcUp').checked ? v.toUpperCase() : v; ren++; $('#fcIn').value = val; flash($('#fcRen').parentNode); show(); };
+  $('#fcIn').addEventListener('input', e => set(e.target.value));
+  $('#fcFill').onclick = () => set('Sara');
+  $('#fuFill').onclick = () => { $('#fuIn').value = 'Sara'; };
+  $('#fuRead').onclick = () => { $('#fuOut').textContent = 'inputRef.current.value → ' + JSON.stringify($('#fuIn').value); };
+  show();
+})();
+
+/* ---- 3.2 validation ---- */
+(function () {
+  const form = $('#vForm'); if (!form) return;
+  const F = [
+    { id: 'vNom', e: 'eNom', chk: v => v.trim().length >= 2 ? '' : 'Au moins 2 lettres.' },
+    { id: 'vMail', e: 'eMail', chk: v => /^\S+@\S+\.\S+$/.test(v) ? '' : 'Adresse e-mail invalide.' },
+    { id: 'vPwd', e: 'ePwd', chk: v => v.length >= 8 ? '' : '8 caractères minimum (' + v.length + ' saisis).' },
+    { id: 'vAge', e: 'eAge', chk: v => (v !== '' && +v >= 18 && +v <= 99) ? '' : 'Âge entre 18 et 99.' },
+    { id: 'vCgu', e: 'eCgu', chk: (v, el) => el.checked ? '' : 'Vous devez accepter les conditions.' }
+  ];
+  function check(f) { const el = $('#' + f.id); const m = f.chk(el.value, el); $('#' + f.e).textContent = m; el.classList.toggle('bad', !!m); return m; }
+  function clearErr(f) { $('#' + f.e).textContent = ''; $('#' + f.id).classList.remove('bad'); }
+  F.forEach(f => {
+    const el = $('#' + f.id);
+    el.addEventListener('input', () => { const m = $('#vMode').value; if (m === 'change') check(f); else if (!$('#' + f.e).textContent === false) check(f); });
+    el.addEventListener('change', () => { if ($('#vMode').value === 'change') check(f); });
+    el.addEventListener('blur', () => { if ($('#vMode').value === 'blur') check(f); });
+  });
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    let first = null; F.forEach(f => { const m = check(f); if (m && !first) first = f; });
+    if (first) { $('#vOut').textContent = 'Envoi refusé : ' + F.filter(f => $('#' + f.e).textContent).length + ' erreur(s).' + ($('#vFocus').checked ? ' → ' + first.id + '.current.focus()' : ''); if ($('#vFocus').checked) $('#' + first.id).focus(); return; }
+    $('#vOut').textContent = 'Envoyé ✓\n' + JSON.stringify({ nom: $('#vNom').value, email: $('#vMail').value, motDePasse: '•'.repeat($('#vPwd').value.length), age: +$('#vAge').value, cgu: $('#vCgu').checked }, null, 2);
+  });
+  $('#vClear').onclick = () => { form.reset(); F.forEach(clearErr); $('#vOut').textContent = 'Formulaire non envoyé.'; };
+  $('#vMode').onchange = () => F.forEach(clearErr);
+})();
+
+/* ---- TP ---- */
+(function () {
+  const cs = $$('.tpc'); if (!cs.length) return;
+  const upd = () => { const n = cs.filter(c => c.checked).length; $('#tpTxt').textContent = n + ' étape' + (n > 1 ? 's' : '') + ' sur ' + cs.length + ' terminée' + (n > 1 ? 's' : '') + (n === cs.length ? ' — bravo !' : '.'); $('#tpBar').style.width = (100 * n / cs.length) + '%'; };
+  cs.forEach(c => c.addEventListener('change', upd)); upd();
+})();
+
+(function () {
+const Q = [
+ { p: 'JSX & props', t: 'Qu’est-ce que le JSX ?', code: '', ok: 'Une syntaxe proche du HTML, transformée en appels JavaScript pour créer des éléments React', bad: ['Un langage de programmation différent de JavaScript', 'Un fichier HTML que le navigateur lit tel quel', 'Une bibliothèque de styles'], why: 'Le JSX est un « sucre syntaxique » : un outil de compilation le convertit en JavaScript ordinaire (React.createElement ou équivalent) avant l’exécution.', rule: 'JSX = JavaScript déguisé en HTML.' },
+ { p: 'JSX & props', t: 'Comment écrire l’attribut HTML class en JSX ?', code: '<div ??? ="carte">…</div>', ok: 'className', bad: ['class', 'cssClass', 'classe'], why: 'class est un mot réservé de JavaScript. React utilise donc className (et htmlFor pour l’attribut for).', rule: 'class → className.' },
+ { p: 'JSX & props', t: 'Que se passe-t-il avec ce code ?', code: 'function App() {\n  return (\n    <h1>Titre</h1>\n    <p>Texte</p>\n  );\n}', ok: 'Erreur : il faut un seul élément racine (par exemple un fragment <>…</>)', bad: ['Les deux éléments s’affichent normalement', 'Seul le premier est affiché', 'React ajoute lui-même un parent'], why: 'Une fonction ne peut renvoyer qu’une valeur : un seul élément. On l’enveloppe dans un <div> ou, sans nœud supplémentaire, dans un fragment <>…</>.', rule: 'Un seul élément racine.' },
+ { p: 'JSX & props', t: 'Le composant enfant peut-il faire props.nom = "X" ?', code: 'function Profil(props) {\n  props.nom = "X";   // ?\n  return <p>{props.nom}</p>;\n}', ok: 'Non : les props sont en lecture seule ; seul le parent peut en changer la valeur', bad: ['Oui, et le parent est mis à jour', 'Oui, mais seulement dans useEffect', 'Oui, c’est la méthode recommandée'], why: 'Les props circulent du parent vers l’enfant. Pour les modifier, le parent change son état et repasse une nouvelle valeur.', rule: 'Props en lecture seule.' },
+ { p: 'JSX & props', t: 'Comment passer le nombre 5 (et non le texte "5") à une prop age ?', code: '<Carte age=??? />', ok: 'age={5}', bad: ['age="5"', 'age=5', 'age=(5)'], why: 'Entre guillemets, la prop est une chaîne. Entre accolades, on passe une expression JavaScript : un nombre, un booléen, un tableau, une fonction…', rule: 'Texte : guillemets. Le reste : accolades.' },
+ { p: 'JSX & props', t: 'Que vaut props.children ?', code: '<Cadre titre="Notes">\n  <p>Bonjour</p>\n</Cadre>', ok: 'L’élément <p>Bonjour</p> écrit entre les balises', bad: ['La chaîne "Notes"', 'undefined', 'Un tableau de props'], why: 'children est une prop spéciale qui reçoit tout ce qui est écrit entre la balise ouvrante et la balise fermante.', rule: 'children = contenu entre les balises.' },
+ { p: 'JSX & props', t: 'Pourquoi <carte nom="Sara" /> ne fonctionne-t-il pas ?', code: '', ok: 'Une minuscule désigne une balise HTML ; un composant doit commencer par une majuscule', bad: ['Les composants ne reçoivent pas de props', 'Il manque un point-virgule', 'nom est un mot réservé'], why: 'React distingue <div> (balise HTML) de <Div> (votre composant) grâce à la majuscule.', rule: 'Composant = Majuscule.' },
+ { p: 'Conditionnel & listes', t: 'Que s’affiche-t-il quand nb vaut 0 ?', code: '{nb && <Badge valeur={nb} />}', ok: 'Le chiffre 0', bad: ['Rien du tout', 'Le composant Badge', 'Une erreur'], why: 'En JavaScript, 0 && x renvoie 0. React sait afficher un nombre : le 0 apparaît. On écrit plutôt nb > 0 && …', rule: 'Avec && et un nombre : nb > 0 &&.' },
+ { p: 'Conditionnel & listes', t: 'Quelle écriture affiche A ou B selon ok ?', code: '', ok: '{ok ? <A /> : <B />}', bad: ['{ok && <A /> && <B />}', '{if (ok) <A /> else <B />}', '{ok || <A /> : <B />}'], why: 'Le ternaire est une expression : elle peut se placer dans les accolades. if/else est une instruction : elle n’y est pas permise.', rule: 'L’un ou l’autre : ternaire.' },
+ { p: 'Conditionnel & listes', t: 'Que fait un composant qui renvoie null ?', code: 'function Alerte({ visible }) {\n  if (!visible) return null;\n  return <p>Attention !</p>;\n}', ok: 'Il n’affiche rien, sans erreur', bad: ['Il provoque une erreur', 'Il affiche le mot « null »', 'Il démonte le parent'], why: 'Renvoyer null (ou false) signifie « rien à afficher ». C’est une manière propre de masquer un composant.', rule: 'null = ne rien afficher.' },
+ { p: 'Conditionnel & listes', t: 'Que renvoie map dans ce code ?', code: '<ul>\n  {noms.map(n => <li key={n}>{n}</li>)}\n</ul>', ok: 'Un tableau d’éléments <li> que React affiche les uns à la suite des autres', bad: ['Une chaîne de caractères', 'Rien : map ne renvoie jamais de valeur', 'Un seul <li> contenant tous les noms'], why: 'map crée un nouveau tableau, un élément par donnée. React sait afficher un tableau d’éléments.', rule: 'map : données → éléments.' },
+ { p: 'Conditionnel & listes', t: 'À quoi sert la prop key dans une liste ?', code: '', ok: 'À permettre à React d’identifier chaque élément entre deux rendus (ajout, retrait, déplacement)', bad: ['À trier la liste automatiquement', 'À changer le style de chaque ligne', 'À la lire dans le composant avec props.key'], why: 'React compare l’ancienne et la nouvelle liste. La key lui dit quel élément est lequel, pour réutiliser le bon et conserver son état.', rule: 'key = identité de l’élément.' },
+ { p: 'Conditionnel & listes', t: 'Quelle est la meilleure key pour une liste qui peut être réordonnée ?', code: '', ok: 'Un identifiant stable et unique issu des données (par exemple item.id)', bad: ['L’index dans le tableau', 'Math.random()', 'Le même texte pour tous'], why: 'L’index change quand on insère ou déplace : l’état des champs reste « collé » à la position. Un id lié à la donnée suit l’élément partout.', rule: 'key = id stable, pas l’index.' },
+ { p: 'Conditionnel & listes', t: 'Quelle conséquence a key={Math.random()} ?', code: '{items.map(i => <Ligne key={Math.random()} {...i} />)}', ok: 'Toutes les lignes sont recréées à chaque rendu : texte tapé, focus et état perdus', bad: ['Les lignes sont triées au hasard', 'Aucune, c’est la meilleure pratique', 'React affiche une erreur bloquante'], why: 'Une key différente à chaque rendu fait croire à React que chaque élément est nouveau : il détruit l’ancien et en recrée un.', rule: 'Une key doit rester la même d’un rendu à l’autre.' },
+ { p: 'Formulaires', t: 'Quelle est la définition d’un champ contrôlé ?', code: '', ok: 'Sa valeur est tirée de l’état React (value) et mise à jour par onChange', bad: ['Il est protégé par un mot de passe', 'Il utilise uniquement defaultValue', 'Il ne peut jamais être modifié'], why: 'Dans un champ contrôlé, React est la « source de vérité » : value affiche l’état, onChange le met à jour à chaque frappe.', rule: 'Contrôlé = value + onChange.' },
+ { p: 'Formulaires', t: 'Comment lire la valeur d’un champ non contrôlé ?', code: '<input ref={inputRef} defaultValue="Sara" />', ok: 'inputRef.current.value, au moment voulu', bad: ['Avec useState à chaque frappe', 'Avec props.value', 'On ne peut pas la lire'], why: 'Le DOM garde la valeur. La ref donne accès à l’élément ; on lit .value quand on en a besoin (à l’envoi, par exemple).', rule: 'Non contrôlé = ref + defaultValue.' },
+ { p: 'Formulaires', t: 'Pourquoi appeler e.preventDefault() dans onSubmit ?', code: 'function handleSubmit(e) {\n  e.preventDefault();\n  …\n}', ok: 'Pour empêcher le rechargement de la page par défaut du navigateur', bad: ['Pour vider les champs', 'Pour valider automatiquement les données', 'Pour envoyer le formulaire deux fois'], why: 'Par défaut, un formulaire HTML recharge la page à l’envoi. En React, on gère l’envoi nous-mêmes : on annule ce comportement.', rule: 'onSubmit → preventDefault d’abord.' },
+ { p: 'Formulaires', t: 'Quelle prop utiliser pour une case à cocher contrôlée ?', code: '<input type="checkbox" ??? ={accepte} onChange={…} />', ok: 'checked', bad: ['value', 'selected', 'defaultText'], why: 'Pour une case à cocher, l’information est un booléen : on la lie à checked, pas à value. On lit e.target.checked dans onChange.', rule: 'Case à cocher : checked / e.target.checked.' },
+ { p: 'Formulaires', t: 'Quand est-il le plus agréable de valider un champ e-mail ?', code: '', ok: 'À la perte de focus (onBlur) ou à l’envoi, plutôt qu’à la toute première frappe', bad: ['Seulement après l’envoi au serveur', 'Jamais côté interface', 'À chaque frappe, dès la première lettre'], why: 'Afficher « e-mail invalide » dès la première lettre est agaçant. Valider à la sortie du champ ou à l’envoi laisse le temps de finir de taper. Le serveur doit de toute façon revérifier.', rule: 'Valider : onBlur ou onSubmit.' },
+ { p: 'Formulaires', t: 'Comment placer le curseur dans le premier champ en erreur ?', code: '', ok: 'Avec une ref sur le champ : champRef.current.focus() dans le gestionnaire d’envoi', bad: ['En changeant sa key', 'Avec className="focus"', 'En rechargeant la page'], why: 'focus() est une méthode de l’élément DOM, accessible via la ref. On l’appelle dans un gestionnaire d’événement, pas pendant le rendu.', rule: 'ref.current.focus() dans un événement.' }
+];
+const EASY = [
+ "Du JavaScript déguisé en HTML : un outil le retraduit avant exécution.",
+ "class est déjà pris par JavaScript : en JSX on écrit className.",
+ "Une fonction ne rend qu'une chose : on met tout dans une seule boîte ou un fragment.",
+ "Les props sont reçues, jamais réécrites : seul le parent peut les changer.",
+ "Les guillemets font un texte ; les accolades font une vraie valeur : {5}.",
+ "children, c'est le cadeau placé entre les deux balises.",
+ "Majuscule = composant ; minuscule = balise HTML.",
+ "0 && … vaut 0, et React sait afficher un 0 : on compare avec nb > 0.",
+ "Pour choisir entre deux choses, on utilise le point d'interrogation (ternaire).",
+ "null veut dire « rien à montrer » : sans erreur.",
+ "map fabrique un élément par donnée : un tableau de <li>.",
+ "La key est le badge de l'élément : elle permet de le reconnaître d'un rendu à l'autre.",
+ "Un id vient de la donnée et la suit partout ; l'index change dès qu'on déplace.",
+ "Une key qui change à chaque fois = tout est recréé, tout est perdu.",
+ "Contrôlé : React garde la valeur, le champ la montre.",
+ "Non contrôlé : la page garde la valeur, on la lit à la demande avec la ref.",
+ "On annule le rechargement automatique de la page pour gérer l'envoi nous-mêmes.",
+ "Une case à cocher est vrai/faux : on utilise checked.",
+ "Mieux vaut laisser finir de taper avant de dire « invalide ».",
+ "La ref donne l'accès au champ, et focus() y place le curseur."
+];
+
+  function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+  let items, sel, submitted;
+  function setup() { items = Q.map(q => ({ q, opts: shuffle([q.ok].concat(q.bad)) })); sel = Array(Q.length).fill(null); submitted = false; }
+  function render() {
+    $('#questions').innerHTML = items.map((it, i) => '<article class="q" id="q' + i + '"><div class="qt">' + (i + 1) + '. ' + esc(it.q.t) + '<span class="part">' + it.q.p + '</span></div>' + (it.q.code ? '<div class="qcode" data-i="' + i + '"></div>' : '') + '<div role="radiogroup" aria-label="Question ' + (i + 1) + '">' + it.opts.map((o, j) => '<label class="o' + (submitted ? (o === it.q.ok ? ' right' : (sel[i] === j ? ' wrong' : '')) : '') + '"><input type="radio" name="q' + i + '" value="' + j + '"' + (sel[i] === j ? ' checked' : '') + (submitted ? ' disabled' : '') + '>' + String.fromCharCode(65 + j) + '. ' + esc(o) + '</label>').join('') + '</div><div id="fb' + i + '"></div></article>').join('');
+    $$('.qcode').forEach(d => d.appendChild(codeBlock(items[+d.dataset.i].q.code, '')));
+    $$('#questions input').forEach(inp => inp.addEventListener('change', () => { const i = +inp.name.slice(1); sel[i] = +inp.value; progress(); }));
+    if (submitted) items.forEach((it, i) => { const ok = it.opts[sel[i]] === it.q.ok; $('#fb' + i).innerHTML = '<div class="fbk ' + (ok ? 'correct' : 'incorrect') + '"><strong>' + (ok ? '✓ Bonne réponse' : '✗ Réponse incorrecte') + '</strong><p class="easy">💡 <b>En clair :</b> ' + esc(EASY[Q.indexOf(it.q)]) + '</p><p><b>Votre réponse :</b> ' + esc(it.opts[sel[i]]) + '</p><p><b>Bonne réponse :</b> ' + esc(it.q.ok) + '</p><p><b>Explication :</b> ' + esc(it.q.why) + '</p><p><b>Règle à retenir :</b> ' + esc(it.q.rule) + '</p></div>'; });
+    progress();
+  }
+  function progress() { const n = sel.filter(v => v !== null).length; $('#qStatus').textContent = n + ' question' + (n > 1 ? 's' : '') + ' sur ' + Q.length + ' traitée' + (n > 1 ? 's' : '') + '.'; $('#qBar').style.width = (100 * n / Q.length) + '%'; $('#qSubmit').disabled = submitted; }
+  function grade() {
+    if (submitted) return;
+    const miss = sel.findIndex(v => v === null);
+    if (miss !== -1) { const m = $('#qMsg'); m.textContent = 'Répondez à toutes les questions avant de valider. Première question sans réponse : n° ' + (miss + 1) + '.'; m.classList.remove('hidden'); $('#q' + miss).scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    $('#qMsg').classList.add('hidden'); submitted = true;
+    const good = items.filter((it, i) => it.opts[sel[i]] === it.q.ok).length, name = $('#student').value.trim();
+    const parts = ['JSX & props', 'Conditionnel & listes', 'Formulaires'].map(p => { const idx = items.map((it, i) => it.q.p === p ? i : -1).filter(i => i >= 0); return [p, idx.filter(i => items[i].opts[sel[i]] === items[i].q.ok).length, idx.length]; });
+    const appr = good >= 18 ? 'Excellent : vous maîtrisez les fondamentaux de React.' : good >= 14 ? 'Très bon niveau : revoyez les quelques pièges manqués.' : good >= 10 ? 'Bases acquises : refaites les simulations des parties où vous avez hésité.' : 'Reprenez le tutoriel et les simulations, puis recommencez.';
+    $('#results').innerHTML = '<div class="score"><h3 style="margin-top:0">Résultat de l’évaluation</h3>' + (name ? '<p>Étudiant : <strong>' + esc(name) + '</strong></p>' : '') + '<div class="big">' + good + ' / 20</div><p>' + Math.round(100 * good / 20) + ' % de bonnes réponses — ' + esc(appr) + '</p><p>' + parts.map(x => '<span class="tag">' + x[0] + ' : ' + x[1] + '/' + x[2] + '</span>').join(' ') + '</p><p style="font-size:13px;color:var(--muted)">Les explications détaillées sont affichées sous chaque question.</p><div class="no-print"><button type="button" id="qPrint" class="sec">Imprimer / PDF</button></div></div>';
+    $('#results').classList.remove('hidden'); render();
+    $('#qPrint').onclick = () => window.print();
+    $('#results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  $('#qSubmit').onclick = grade;
+  $('#qRestart').onclick = () => { setup(); $('#results').classList.add('hidden'); $('#results').innerHTML = ''; $('#qMsg').classList.add('hidden'); render(); $('#quiz').scrollIntoView({ behavior: 'smooth' }); };
+  setup(); render();
+  window.__quiz = { get items() { return items; }, select(i, j) { sel[i] = j; }, grade, render };
+})();
+})();
+</script></body></html>

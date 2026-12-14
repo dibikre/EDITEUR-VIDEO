@@ -150,7 +150,8 @@ public sealed class SettingsService : ISettingsService
             Volume = volume,
             IsMuted = raw.IsMuted,
             PlaybackSpeed = speed,
-            DeleteCompilationVideosAfterSave = raw.DeleteCompilationVideosAfterSave
+            DeleteCompilationVideosAfterSave = raw.DeleteCompilationVideosAfterSave,
+            SeparateCompilationsByFormat = raw.SeparateCompilationsByFormat
         };
     }
 

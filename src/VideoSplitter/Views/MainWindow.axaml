@@ -459,12 +459,12 @@
                                        FontSize="10.5"
                                        IsVisible="{Binding HasCompilationVideos}" />
                         </DockPanel>
-                        <Button Content="Compiler en 1 vidéo"
+                        <Button Content="{Binding CompileButtonText}"
                                 Classes="primary"
                                 Command="{Binding CompileVideosCommand}"
                                 HorizontalAlignment="Stretch"
                                 Focusable="False"
-                                ToolTip.Tip="Assembler dans l'ordre les segments extraits inclus en une seule vidéo MP4 (les vidéos sans segment extrait sont retirées de la liste après compilation, et supprimées du disque si la suppression auto est activée)" />
+                                ToolTip.Tip="Assembler dans l'ordre les segments extraits inclus en MP4 (ou une vidéo par format si l'option est activée dans Paramètres ; les vidéos sans segment extrait sont retirées de la liste après compilation)" />
                         <TextBlock Text="Suppression auto des sources après enregistrement activée"
                                    Foreground="{StaticResource WarningBrush}"
                                    FontSize="10.5"

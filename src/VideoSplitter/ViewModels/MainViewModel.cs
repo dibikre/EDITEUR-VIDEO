@@ -72,6 +72,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    public string CompileButtonText
+    {
+        get
+        {
+            if (!Settings.SeparateCompilationsByFormat)
+            {
+                return "Compiler en 1 vidéo";
+            }
+
+            (int distinctFormatCount, _, _, _) = GetIncludedCompilationStats();
+            return distinctFormatCount > 1
+                ? $"Compiler par format ({distinctFormatCount} vidéos)"
+                : "Compiler en 1 vidéo (par format)";
+        }
+    }
+
     public string CompilationSummaryText
     {
         get
@@ -81,29 +97,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 return "Aucune vidéo dans la compilation";
             }
 
-            int includedCount = 0;
-            int totalClips = 0;
-            long totalTicks = 0;
-
-            for (int i = 0; i < CompilationVideos.Count; i++)
-            {
-                CompilationVideoItemViewModel item = CompilationVideos[i];
-                if (!item.IsIncluded)
-                {
-                    continue;
-                }
-
-                includedCount++;
-                IReadOnlyList<Segment>? segments = item.IsActive && Edit.HasMedia
-                    ? Edit.Segments
-                    : item.SavedSegments;
-                (int clipCount, TimeSpan itemDuration, _) = item.AnalyzeSegments(segments);
-                totalClips += clipCount;
-                totalTicks += itemDuration.Ticks;
-            }
-
-            var duration = TimeSpan.FromTicks(totalTicks);
-            return $"{includedCount} / {CompilationVideos.Count} vidéo(s) · {totalClips} plan(s) · {FormatDuration(duration)}";
+            (int distinctFormatCount, int includedCount, int totalClips, TimeSpan duration) = GetIncludedCompilationStats();
+            string baseSummary = $"{includedCount} / {CompilationVideos.Count} vidéo(s) · {totalClips} plan(s) · {FormatDuration(duration)}";
+            return Settings.SeparateCompilationsByFormat && distinctFormatCount > 1
+                ? $"{baseSummary} · {distinctFormatCount} formats"
+                : baseSummary;
         }
     }
 
@@ -262,6 +260,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             CompilationVideos.Add(new CompilationVideoItemViewModel(probed[i], i + 1, NotifyCompilationStateChanged));
         }
 
+        if (Settings.SeparateCompilationsByFormat)
+        {
+            GroupCompilationVideosByFormat();
+        }
+
         NotifyCompilationStateChanged();
         await ActivateCompilationVideoCoreAsync(CompilationVideos[0], confirmBeforeOpen: false);
     }
@@ -284,6 +287,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         for (int i = 0; i < probed.Count; i++)
         {
             CompilationVideos.Add(new CompilationVideoItemViewModel(probed[i], startIndex + i + 1, NotifyCompilationStateChanged));
+        }
+
+        if (Settings.SeparateCompilationsByFormat)
+        {
+            GroupCompilationVideosByFormat();
         }
 
         NotifyCompilationStateChanged();
@@ -444,7 +452,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         SaveActiveSegmentsToCompilationItem();
 
         var clips = new List<CompilationClip>();
+        var groupedBuckets = new Dictionary<(int Width, int Height), List<CompilationClip>>();
+        var orderedGroupKeys = new List<(int Width, int Height)>();
         var pathsWithoutExtractedSegments = new List<string>();
+        var missingFiles = new List<string>();
+
         for (int i = 0; i < CompilationVideos.Count; i++)
         {
             CompilationVideoItemViewModel item = CompilationVideos[i];
@@ -467,17 +479,58 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 continue;
             }
 
+            if (!File.Exists(item.FilePath))
+            {
+                missingFiles.Add(Path.GetFileName(item.FilePath));
+                continue;
+            }
+
             if (sourceSegments is { Count: > 0 })
             {
+                (int Width, int Height) formatKey = item.FormatKey;
                 for (int s = 0; s < sourceSegments.Count; s++)
                 {
                     Segment seg = sourceSegments[s];
-                    if (seg.Enabled && seg.Duration > TimeSpan.Zero)
+                    if (!seg.Enabled || seg.Duration <= TimeSpan.Zero)
                     {
-                        clips.Add(new CompilationClip(item.Media, seg.Start, seg.End));
+                        continue;
                     }
+
+                    TimeSpan start = seg.Start < TimeSpan.Zero ? TimeSpan.Zero : seg.Start;
+                    TimeSpan end = seg.End;
+                    if (item.Media.Duration > TimeSpan.Zero && end > item.Media.Duration)
+                    {
+                        end = item.Media.Duration;
+                    }
+
+                    if (end - start < TimeSpan.FromMilliseconds(40))
+                    {
+                        continue;
+                    }
+
+                    var clip = new CompilationClip(item.Media, start, end);
+                    clips.Add(clip);
+
+                    if (!groupedBuckets.TryGetValue(formatKey, out List<CompilationClip>? bucket))
+                    {
+                        bucket = new List<CompilationClip>();
+                        groupedBuckets[formatKey] = bucket;
+                        orderedGroupKeys.Add(formatKey);
+                    }
+
+                    bucket.Add(clip);
                 }
             }
+        }
+
+        if (missingFiles.Count > 0)
+        {
+            if (ShowMessageAsync is not null)
+            {
+                await ShowMessageAsync.Invoke(
+                    $"Impossible de lancer la compilation car un ou plusieurs fichiers sources sont introuvables :\n{string.Join("\n", missingFiles)}");
+            }
+            return;
         }
 
         if (clips.Count == 0)
@@ -489,8 +542,25 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             return;
         }
 
-        await Export.CompileVideosAsync(
-            clips,
+        var groups = new List<(string FormatLabel, IReadOnlyList<CompilationClip> Clips)>();
+        if (Settings.SeparateCompilationsByFormat)
+        {
+            for (int g = 0; g < orderedGroupKeys.Count; g++)
+            {
+                (int Width, int Height) key = orderedGroupKeys[g];
+                string label = key.Width > 0 && key.Height > 0
+                    ? $"{key.Width}x{key.Height}"
+                    : "Format inconnu";
+                groups.Add((label, groupedBuckets[key]));
+            }
+        }
+        else
+        {
+            groups.Add((string.Empty, clips));
+        }
+
+        await Export.CompileVideoGroupsAsync(
+            groups,
             Settings.DeleteCompilationVideosAfterSave,
             prepareDeleteSourcesAsync: async pathsToDelete =>
             {
@@ -726,6 +796,97 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    private (int DistinctFormatCount, int IncludedVideoCount, int TotalClips, TimeSpan TotalDuration) GetIncludedCompilationStats()
+    {
+        var distinctFormats = new HashSet<(int Width, int Height)>();
+        int includedCount = 0;
+        int totalClips = 0;
+        long totalTicks = 0;
+
+        for (int i = 0; i < CompilationVideos.Count; i++)
+        {
+            CompilationVideoItemViewModel item = CompilationVideos[i];
+            if (!item.IsIncluded)
+            {
+                continue;
+            }
+
+            includedCount++;
+            IReadOnlyList<Segment>? segments = item.IsActive && Edit.HasMedia
+                ? Edit.Segments
+                : item.SavedSegments;
+            (int clipCount, TimeSpan itemDuration, _) = item.AnalyzeSegments(segments);
+            if (clipCount > 0)
+            {
+                distinctFormats.Add(item.FormatKey);
+            }
+
+            totalClips += clipCount;
+            totalTicks += itemDuration.Ticks;
+        }
+
+        return (distinctFormats.Count, includedCount, totalClips, TimeSpan.FromTicks(totalTicks));
+    }
+
+    private void GroupCompilationVideosByFormat()
+    {
+        if (CompilationVideos.Count <= 1)
+        {
+            return;
+        }
+
+        var orderedBuckets = new List<List<CompilationVideoItemViewModel>>();
+        var bucketByFormat = new Dictionary<(int Width, int Height), List<CompilationVideoItemViewModel>>();
+
+        for (int i = 0; i < CompilationVideos.Count; i++)
+        {
+            CompilationVideoItemViewModel item = CompilationVideos[i];
+            (int Width, int Height) key = item.FormatKey;
+            if (!bucketByFormat.TryGetValue(key, out List<CompilationVideoItemViewModel>? bucket))
+            {
+                bucket = new List<CompilationVideoItemViewModel>();
+                bucketByFormat[key] = bucket;
+                orderedBuckets.Add(bucket);
+            }
+
+            bucket.Add(item);
+        }
+
+        var reordered = new List<CompilationVideoItemViewModel>(CompilationVideos.Count);
+        for (int b = 0; b < orderedBuckets.Count; b++)
+        {
+            reordered.AddRange(orderedBuckets[b]);
+        }
+
+        bool orderChanged = false;
+        for (int i = 0; i < reordered.Count; i++)
+        {
+            if (!ReferenceEquals(reordered[i], CompilationVideos[i]))
+            {
+                orderChanged = true;
+                break;
+            }
+        }
+
+        if (!orderChanged)
+        {
+            return;
+        }
+
+        CompilationVideoItemViewModel? previouslySelected = SelectedCompilationVideo;
+        CompilationVideos.Clear();
+        for (int i = 0; i < reordered.Count; i++)
+        {
+            CompilationVideos.Add(reordered[i]);
+        }
+
+        ReindexCompilationVideos();
+        if (previouslySelected is not null && CompilationVideos.Contains(previouslySelected))
+        {
+            SelectedCompilationVideo = previouslySelected;
+        }
+    }
+
     private void ReindexCompilationVideos()
     {
         for (int i = 0; i < CompilationVideos.Count; i++)
@@ -738,6 +899,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         OnPropertyChanged(nameof(HasCompilationVideos));
         OnPropertyChanged(nameof(CanCompileVideos));
+        OnPropertyChanged(nameof(CompileButtonText));
         OnPropertyChanged(nameof(CompilationSummaryText));
         OnPropertyChanged(nameof(CompilationTotalSizeText));
         OnPropertyChanged(nameof(CompilationTotalDurationText));
@@ -873,7 +1035,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             }
 
             Export.NotifySegmentsChanged();
+            OnPropertyChanged(nameof(CanCompileVideos));
+            OnPropertyChanged(nameof(CompileButtonText));
             OnPropertyChanged(nameof(CompilationSummaryText));
+            CompileVideosCommand.NotifyCanExecuteChanged();
             if (!_isReloadingAfterOverwrite)
             {
                 Export.ClearTransientErrorState();
@@ -922,6 +1087,15 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             or nameof(SettingsViewModel.OutputSubfolderName))
         {
             Export.ConfigureOutputLocation(Settings.OutputFolderMode, Settings.CustomOutputFolder, Settings.OutputSubfolderName);
+        }
+        else if (e.PropertyName == nameof(SettingsViewModel.SeparateCompilationsByFormat))
+        {
+            if (Settings.SeparateCompilationsByFormat)
+            {
+                GroupCompilationVideosByFormat();
+            }
+
+            NotifyCompilationStateChanged();
         }
     }
 

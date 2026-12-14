@@ -16,6 +16,9 @@ public sealed partial class CompilationVideoItemViewModel : ObservableObject
     public string ResolutionText => Media.Width > 0 && Media.Height > 0
         ? $"{Media.Width}x{Media.Height}"
         : "Format inconnu";
+    public (int Width, int Height) FormatKey => Media.Width > 0 && Media.Height > 0
+        ? (Media.Width, Media.Height)
+        : (0, 0);
     public string MetadataText => $"{ResolutionText} · {Media.Fps:F0} fps · {Media.VideoCodec}";
     public TimeSpan Duration => Media.Duration;
 

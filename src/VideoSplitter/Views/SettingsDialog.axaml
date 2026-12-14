@@ -147,8 +147,17 @@
                 <StackPanel Spacing="5">
                     <TextBlock Text="COMPILATION MULTI-VIDÉOS" Classes="section-title" />
 
+                    <CheckBox Content="Séparer les compilations par format de vidéo"
+                              IsChecked="{Binding SeparateCompilationsByFormat, Mode=TwoWay}"
+                              Focusable="False" />
+                    <TextBlock Text="Une fois activée, lors du chargement d'une liste de vidéos, les vidéos de même format (résolution) sont regroupées et compilées ensemble en une vidéo par format."
+                               Classes="muted"
+                               Margin="24,-2,0,0"
+                               TextWrapping="Wrap" />
+
                     <CheckBox Content="Supprimer les vidéos de compilation après enregistrement"
                               IsChecked="{Binding DeleteCompilationVideosAfterSave, Mode=TwoWay}"
+                              Margin="0,4,0,0"
                               Focusable="False" />
                     <TextBlock Text="Supprime du disque les vidéos sources de la liste (compilées ou sans segment extrait) une fois la vidéo compilée enregistrée avec succès."
                                Classes="muted"

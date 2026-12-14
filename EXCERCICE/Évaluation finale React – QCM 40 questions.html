@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Évaluation finale React – 40 questions, note sur 20</title>
+<style>
+:root{--bg:#f3f6fc;--paper:#fff;--ink:#17253a;--muted:#59677b;--primary:#285ad8;--primary2:#1742ac;--line:#dfe6f0;--good:#087a50;--bad:#b42332;--code:#111d30}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);line-height:1.52}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}html{scroll-behavior:auto}}
+</style>
+<style>
+header{background:linear-gradient(115deg,#101f43,#1746a6 70%,#2b6edf);color:#fff;padding:42px 22px 36px}
+.container{max-width:1000px;margin:auto}.eyebrow{letter-spacing:.14em;font-weight:750;font-size:12px;color:#b8d6ff}
+h1{font-size:clamp(27px,4vw,42px);letter-spacing:-.03em;line-height:1.12;margin:11px 0 12px}
+header p{max-width:760px;color:#dce7ff;margin:0}.pillrow{display:flex;gap:10px;flex-wrap:wrap;margin-top:20px}.pill{border:1px solid #6c91dd;border-radius:100px;padding:6px 12px;font-size:13px;color:#e6efff}
+main{padding:26px 18px 80px}
+.intro,.question,.results,.controls,.footer{background:var(--paper);border:1px solid var(--line);border-radius:17px;box-shadow:0 5px 20px #122b5710}
+.intro{padding:25px;margin-bottom:20px}.intro h2,.results h2{margin:0 0 8px;font-size:22px}.intro p{color:var(--muted);margin:4px 0 18px}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:15px}.field label{display:block;font-size:13px;font-weight:750;margin-bottom:7px}
+.field input{width:100%;border:1px solid #c9d4e4;background:#fff;border-radius:10px;padding:13px 14px;font:inherit;outline-color:var(--primary)}
+.map{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.map a{font-size:12px;font-weight:700;text-decoration:none;color:#2655ad;background:#eaf1ff;border-radius:7px;padding:4px 9px}
+.topsticky{position:sticky;top:0;z-index:10;background:#f3f6fcee;backdrop-filter:blur(12px);padding:12px 0;margin-bottom:12px}
+.progressline{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:14px;font-weight:700;margin-bottom:7px}
+.track{height:8px;border-radius:30px;background:#dce5f3;overflow:hidden}.bar{width:0;height:100%;background:var(--primary);transition:width .2s}
+</style>
+<style>
+.question{padding:25px 25px 23px;margin-bottom:16px;scroll-margin-top:92px}
+.qtop{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:9px}
+.num{font-size:12px;font-weight:850;color:var(--primary)}.cat{font-size:12px;background:#eaf1ff;color:#2655ad;border-radius:90px;padding:4px 10px;font-weight:750}
+.question h3{font-size:19px;letter-spacing:-.02em;margin:0 0 12px}
+.code{overflow:auto;white-space:pre;padding:17px 19px;background:var(--code);border-radius:11px;color:#d9e8ff;font:13px/1.65 "Cascadia Code",Consolas,Monaco,monospace;margin:0 0 17px;tab-size:2}
+.qprompt{font-weight:700;font-size:14px;margin:0 0 10px}.options{display:grid;gap:9px}
+.opt{display:flex;align-items:flex-start;gap:11px;border:1px solid #d6dfec;border-radius:11px;padding:12px 13px;cursor:pointer;transition:.14s;background:#fff}
+.opt:hover{border-color:#6b95eb;background:#f8fbff}.opt:has(input:checked){border:2px solid var(--primary);padding:11px 12px;background:#edf3ff}
+.opt input{accent-color:var(--primary);margin:4px 0 0;flex:none}.opt span{font-size:14px}
+.opt.correct{border:2px solid var(--good)!important;padding:11px 12px!important;background:#ebfbf4!important}
+.opt.incorrect{border:2px solid var(--bad)!important;padding:11px 12px!important;background:#fff0f1!important}.opt.disabled{cursor:default}
+.explain{margin-top:18px;padding:17px;background:#f5f8fe;border:1px solid #dfe7f4;border-left:4px solid var(--primary);border-radius:10px}
+.explain strong{display:block;margin:0 0 5px}.explain p{margin:0 0 11px;font-size:14px}.explain p:last-child{margin-bottom:0}
+.status{font-size:14px;font-weight:800;margin:0 0 10px}.status.good{color:var(--good)}.status.bad{color:var(--bad)}
+.detailcode{background:#152c35;color:#d7f8eb;margin:10px 0 12px}
+.controls{padding:20px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-top:21px}
+.controls p{margin:0;color:var(--muted);font-size:13px;flex:1;min-width:220px}.actions{display:flex;gap:10px;flex-wrap:wrap}
+button{border:0;border-radius:10px;padding:12px 17px;font:inherit;font-size:14px;cursor:pointer;font-weight:750}
+button.primary{background:var(--primary);color:#fff}button.primary:hover{background:var(--primary2)}button.secondary{background:#e9eff9;color:#1b376f}button:disabled{opacity:.5;cursor:not-allowed}
+.results{padding:28px;margin-bottom:20px;scroll-margin-top:88px}.hidden{display:none!important}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:17px 0}.stat{background:#f5f8fe;border-radius:12px;padding:16px}
+.stat span{display:block;font-size:12px;color:var(--muted);font-weight:700}.stat b{font-size:27px;font-weight:850;color:var(--primary)}
+.feedback{font-size:16px;font-weight:650}.note{font-size:13px;color:var(--muted)}
+.cats{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin:14px 0}.cats div{background:#f5f8fe;border-radius:10px;padding:9px 12px;font-size:13px}.cats b{float:right;color:var(--primary)}
+.footer{margin-top:28px;padding:21px 24px;font-size:13px;color:var(--muted)}.footer a{color:var(--primary);overflow-wrap:anywhere}
+.warning{color:#ad3a18;font-weight:650;margin:9px 0 0}.askbox{background:#fff7e8;border:1px solid #f0d99a;border-radius:12px;padding:14px 16px;margin-top:14px;width:100%}
+@media(max-width:650px){.fields,.stats{grid-template-columns:1fr}.question{padding:18px}.intro{padding:18px}.code{font-size:12px}.controls{align-items:stretch}.actions{width:100%}.actions button{flex:1}}
+</style></head>
+<body>
+<header><div class="container"><div class="eyebrow">ÉVALUATION FINALE · REACT</div>
+<h1>QCM de synthèse : 40 questions<br>Note sur 20</h1>
+<p>JSX, props, useState, événements, listes, formulaires, useEffect, useRef, useReducer et useContext. Prédisez le comportement du code, puis découvrez pour chaque réponse une explication détaillée et le code corrigé.</p>
+<div class="pillrow"><span class="pill">40 questions</span><span class="pill">Une seule bonne réponse</span><span class="pill">0,5 point par question</span><span class="pill">Corrigé détaillé après validation</span></div></div></header>
+<main class="container">
+<section class="intro"><h2>Informations de l’étudiant</h2>
+<p>Renseignez votre identité (facultatif), puis répondez à toutes les questions avant de valider. Hypothèse : React 18 ou 19 en production, sans StrictMode, sauf indication contraire. Les propositions sont mélangées à chaque chargement. Aucune donnée n’est envoyée à un serveur.</p>
+<div class="fields"><div class="field"><label for="name">Nom et prénom</label><input id="name" autocomplete="name" placeholder="Ex. Sara El Amrani"></div>
+<div class="field"><label for="codeStudent">Code étudiant / CNE</label><input id="codeStudent" placeholder="Ex. R123456789"></div></div></section>
+<div class="topsticky"><div class="progressline"><span>Progression</span><span id="progressText">0 / 40 réponses</span></div><div class="track"><div class="bar" id="bar"></div></div></div>
+<section id="results" class="results hidden" aria-live="polite"><h2>Résultat de l’évaluation</h2><p id="person" class="note"></p>
+<div class="stats"><div class="stat"><span>Note</span><b id="score">–</b></div><div class="stat"><span>Bonnes réponses</span><b id="correctCount">–</b></div><div class="stat"><span>Réussite</span><b id="percent">–</b></div></div>
+<p id="feedback" class="feedback"></p><div class="cats" id="cats"></div>
+<p class="note">Les bonnes réponses sont entourées en vert, les erreurs en rouge. Le corrigé détaillé se trouve sous chaque question.</p>
+<div class="actions"><button class="secondary" type="button" id="copy">Copier le bilan</button><button class="secondary" type="button" id="firstWrong">Aller à la première erreur</button></div><p class="note" id="copyMsg"></p></section>
+<div id="questions"></div>
+<section class="controls"><p id="helper">Répondez aux 40 questions. Les corrections seront visibles uniquement après la validation.</p>
+<div class="actions"><button class="secondary" type="button" id="reset">Recommencer</button><button class="primary" type="button" id="submit">Valider mes réponses</button></div>
+<div class="askbox hidden" id="askReset"><b>Effacer toutes les réponses et recommencer ?</b><div class="actions" style="margin-top:9px"><button class="primary" type="button" id="yesReset">Oui, recommencer</button><button class="secondary" type="button" id="noReset">Annuler</button></div></div></section>
+<p id="missing" class="warning hidden" role="alert"></p>
+<footer class="footer"><strong>Pour approfondir :</strong> <a target="_blank" rel="noopener" href="https://react.dev/reference/react/useState">useState</a> · <a target="_blank" rel="noopener" href="https://react.dev/reference/react/useEffect">useEffect</a> · <a target="_blank" rel="noopener" href="https://react.dev/reference/react/useRef">useRef</a> · <a target="_blank" rel="noopener" href="https://react.dev/reference/react/useReducer">useReducer</a> · <a target="_blank" rel="noopener" href="https://react.dev/reference/react/useContext">useContext</a> · <a target="_blank" rel="noopener" href="https://react.dev/learn/rendering-lists">Rendering Lists</a> · <a target="_blank" rel="noopener" href="https://react.dev/reference/rules/rules-of-hooks">Rules of Hooks</a>.</footer>
+</main>
+<script>
+// Chaque question : cat, title, code, ok (bonne réponse), bad (3 mauvaises), reason, mech, fix, lesson
+const Q=[
+/* ===== JSX & props (5) ===== */
+{cat:"JSX & props",title:"Deux éléments racines",code:"function App() {\n  return (\n    <h1>Titre</h1>\n    <p>Texte</p>\n  );\n}",
+ok:"Erreur : un composant doit renvoyer un seul élément racine",bad:["Les deux éléments s’affichent normalement","Seul le premier élément est affiché","React ajoute lui-même un parent"],
+reason:"Le JSX est rejeté : deux éléments voisins sans parent commun.",mech:"Une fonction ne renvoie qu’une seule valeur, donc un seul élément. Pour regrouper sans ajouter de nœud HTML inutile, on utilise un fragment <>…</>.",
+fix:"return (\n  <>\n    <h1>Titre</h1>\n    <p>Texte</p>\n  </>\n);",lesson:"Un seul élément racine, ou un fragment."},
+{cat:"JSX & props",title:"Style écrit comme en HTML",code:"function App() {\n  return <p style=\"color: red\">Alerte</p>;\n}",
+ok:"Erreur : style attend un objet JavaScript, pas une chaîne",bad:["Le texte devient rouge, comme en HTML","Le style est ignoré silencieusement","Le texte est rouge uniquement en production"],
+reason:"React refuse une chaîne pour l’attribut style.",mech:"En JSX, style est un objet dont les clés sont en camelCase. Les premières accolades ouvrent le JavaScript, les secondes créent l’objet.",
+fix:"<p style={{ color: 'red' }}>Alerte</p>",lesson:"style={{ propriété: 'valeur' }} ; class devient className."},
+{cat:"JSX & props",title:"Modifier une prop dans l’enfant",code:"function Profil(props) {\n  props.nom = \"X\";\n  return <p>{props.nom}</p>;\n}\n// <Profil nom=\"Sara\" />",
+ok:"Interdit : les props sont en lecture seule, seul le parent peut les changer",bad:["Autorisé : le parent est mis à jour automatiquement","Autorisé, mais seulement dans useEffect","Autorisé : c’est la méthode recommandée pour changer une prop"],
+reason:"Une prop ne se modifie pas depuis l’enfant.",mech:"Les données descendent du parent vers l’enfant. L’objet props est en lecture seule : en développement, React le fige et l’écriture échoue. Pour changer la valeur, le parent modifie son état et repasse une nouvelle prop.",
+fix:"// Dans le parent :\nconst [nom, setNom] = useState('Sara');\n<Profil nom={nom} />",lesson:"Props en lecture seule ; l’état vit chez le parent."},
+{cat:"JSX & props",title:"Composant écrit en minuscule",code:"function bienvenue() { return <h2>Bonjour</h2>; }\nfunction App() { return <bienvenue />; }",
+ok:"React traite <bienvenue /> comme une balise HTML, pas comme votre fonction",bad:["React appelle automatiquement la fonction bienvenue","Erreur de syntaxe JSX dans tous les cas","La fonction est appelée deux fois"],
+reason:"La fonction bienvenue n’est jamais appelée.",mech:"Pour React, un nom en minuscule désigne un élément intrinsèque (div, p, input…). Un composant personnalisé doit commencer par une majuscule pour être traité comme une variable.",
+fix:"function Bienvenue() { return <h2>Bonjour</h2>; }\nfunction App() { return <Bienvenue />; }",lesson:"Composant = Majuscule."},
+{cat:"JSX & props",title:"Nombre passé entre guillemets",code:"function Note({ valeur }) {\n  return <p>{valeur + 1}</p>;\n}\n// <Note valeur=\"5\" />",
+ok:"51",bad:["6","5","NaN"],
+reason:"Le paragraphe affiche 51.",mech:"Entre guillemets, la prop est une chaîne de caractères : \"5\" + 1 donne la concaténation \"51\". Pour passer un vrai nombre, il faut des accolades.",
+fix:"<Note valeur={5} />",lesson:"Texte : guillemets. Nombre, booléen, tableau, fonction : accolades."},
+
+/* ===== useState (8) ===== */
+{cat:"useState",title:"Deux mises à jour avec la même valeur",code:"const [n, setN] = useState(0);\nfunction clic() {\n  setN(n + 1);\n  setN(n + 1);\n}\n// Un clic sur le bouton",
+ok:"n vaut 1",bad:["n vaut 2","n reste 0","Une erreur est déclenchée"],
+reason:"Après un clic, n vaut 1.",mech:"Dans un gestionnaire, n est une photographie de l’état du rendu courant : il vaut 0 aux deux lignes. Les deux appels demandent donc setN(1).",
+fix:"setN(v => v + 1);\nsetN(v => v + 1);   // n vaut 2",lesson:"Pour enchaîner des mises à jour dépendantes de la valeur précédente, utiliser la forme fonctionnelle."},
+{cat:"useState",title:"Trois mises à jour fonctionnelles",code:"const [n, setN] = useState(0);\nfunction clic() {\n  setN(v => v + 1);\n  setN(v => v + 1);\n  setN(v => v + 1);\n}",
+ok:"n vaut 3",bad:["n vaut 1","n vaut 2","n vaut 0"],
+reason:"n vaut 3 après le clic.",mech:"React place les fonctions dans une file et les applique dans l’ordre : la première reçoit 0 et renvoie 1, la deuxième reçoit 1 et renvoie 2, la troisième reçoit 2 et renvoie 3.",
+fix:"",lesson:"Une fonction de mise à jour reçoit l’état en attente, pas la copie figée du rendu."},
+{cat:"useState",title:"Lire l’état juste après setState",code:"const [n, setN] = useState(5);\nfunction clic() {\n  setN(10);\n  console.log(n);\n}\n// Premier clic",
+ok:"La console affiche 5",bad:["La console affiche 10","La console affiche undefined","Une exception est levée"],
+reason:"La console affiche 5 ; l’écran affichera 10 après le nouveau rendu.",mech:"setN planifie un prochain rendu, il ne modifie pas la variable n déjà capturée par ce gestionnaire. L’état est une photographie propre à chaque rendu.",
+fix:"// Pour utiliser la nouvelle valeur tout de suite :\nconst suivant = 10;\nsetN(suivant);\nconsole.log(suivant);",lesson:"setState ne change pas la variable en cours d’exécution."},
+{cat:"useState",title:"Mutation directe d’un objet",code:"const [user, setUser] = useState({ nom: \"Ali\", age: 20 });\nfunction clic() {\n  user.age = 25;\n  setUser(user);\n}",
+ok:"React peut ignorer la mise à jour : la référence de l’objet est identique",bad:["React garantit toujours un nouveau rendu","JavaScript interdit de modifier l’objet","React clone automatiquement l’état"],
+reason:"L’interface risque de ne pas se mettre à jour.",mech:"React compare l’ancienne et la nouvelle valeur avec Object.is. Modifier une propriété ne change pas l’identité de l’objet, donc React peut conclure qu’il n’y a rien de nouveau. De plus, muter l’état casse l’immuabilité.",
+fix:"setUser(prev => ({ ...prev, age: 25 }));",lesson:"Créer un nouvel objet à chaque mise à jour d’un état objet."},
+{cat:"useState",title:"push sur un tableau d’état",code:"const [notes, setNotes] = useState([12, 14]);\nfunction clic() {\n  notes.push(18);\n  setNotes(notes);\n}",
+ok:"Le tableau est modifié sur place, mais React peut ne pas redessiner l’écran",bad:["La nouvelle note s’affiche toujours","push renvoie un nouveau tableau","La longueur reste 2 en mémoire"],
+reason:"push mute le tableau d’origine : la référence ne change pas.",mech:"setNotes(notes) redonne la même référence à React, qui peut ignorer la mise à jour. On obtient un état modifié en mémoire et un écran qui n’a pas bougé.",
+fix:"setNotes(prev => [...prev, 18]);",lesson:"Éviter push, pop, splice et sort directement sur un état ; produire un nouveau tableau."},
+{cat:"useState",title:"Prop utilisée comme valeur initiale",code:"function Compteur({ initial }) {\n  const [n, setN] = useState(initial);\n  return <p>{n}</p>;\n}\n// Le parent passe initial={5}, puis initial={20}\n// (même instance, même position, même key)",
+ok:"Le composant continue d’afficher 5",bad:["Il affiche 20","Il affiche undefined","Il déclenche une erreur"],
+reason:"L’état n’est pas réinitialisé par la nouvelle prop.",mech:"L’argument de useState sert uniquement à l’initialisation, au montage. Un nouveau rendu avec une autre prop ne remplace pas l’état déjà créé.",
+fix:"// Si la valeur doit suivre la prop, pas d’état :\nfunction Compteur({ initial }) { return <p>{initial}</p>; }",lesson:"Distinguer une valeur courante (prop) d’une valeur d’initialisation."},
+{cat:"useState",title:"État dérivé dupliqué",code:"const [note, setNote] = useState(9);\nconst [admis, setAdmis] = useState(note >= 10);\n// Un bouton exécute setNote(12)",
+ok:"admis reste false",bad:["admis devient true automatiquement","React recalcule note >= 10 à chaque rendu et met admis à jour","Une erreur est déclenchée"],
+reason:"admis reste à sa valeur initiale, false.",mech:"La valeur passée à useState n’est utilisée qu’au premier rendu. Le second état ne se recalcule pas quand note change : on obtient une incohérence entre deux informations liées.",
+fix:"const [note, setNote] = useState(9);\nconst admis = note >= 10;   // calculé pendant le rendu",lesson:"Ne pas stocker en état ce qui se calcule à partir d’un autre état."},
+{cat:"useState",title:"Initialisation coûteuse",code:"function App() {\n  const [data, setData] = useState(calculLourd());\n  return <p>{data}</p>;\n}",
+ok:"calculLourd() est appelée à chaque rendu, même si son résultat est ignoré après le premier",bad:["calculLourd() est appelée une seule fois dans toute la vie du composant","calculLourd() n’est jamais appelée","React met automatiquement le résultat en cache"],
+reason:"L’appel est évalué à chaque rendu.",mech:"calculLourd() est une expression exécutée à chaque rendu avant même d’appeler useState ; seul le premier résultat est retenu. Avec une fonction, React ne l’appelle qu’au montage.",
+fix:"const [data, setData] = useState(() => calculLourd());",lesson:"Initialisation paresseuse : useState(() => valeur)."},
+
+/* ===== Événements (3) ===== */
+{cat:"Événements",title:"Appel du setter dans le JSX",code:"function App() {\n  const [n, setN] = useState(0);\n  return <button onClick={setN(n + 1)}>{n}</button>;\n}",
+ok:"Erreur de rendus répétés (« Too many re-renders »)",bad:["n augmente seulement au clic","Le bouton reste à 0 sans erreur","Le setter est ignoré"],
+reason:"Le composant entre dans une boucle de rendus.",mech:"setN(n + 1) est évalué pendant le rendu, pas au clic. Il demande un nouveau rendu, qui réévalue la même expression, et ainsi de suite jusqu’à l’erreur.",
+fix:"onClick={() => setN(n + 1)}",lesson:"Un gestionnaire reçoit une fonction, jamais le résultat d’un appel."},
+{cat:"Événements",title:"Argument passé à un gestionnaire",code:"function App() {\n  function supprimer(id) { console.log(id); }\n  return <button onClick={supprimer(7)}>Supprimer</button>;\n}",
+ok:"7 est affiché dans la console pendant le rendu, avant tout clic",bad:["7 est affiché au clic","L’événement du clic est affiché","Rien ne s’affiche jamais, mais le code est valide"],
+reason:"La fonction s’exécute immédiatement, au rendu.",mech:"supprimer(7) est un appel direct ; sa valeur de retour (undefined) est donnée à onClick. Le clic ne fait donc rien.",
+fix:"onClick={() => supprimer(7)}",lesson:"Pour passer un argument, envelopper dans une fonction fléchée."},
+{cat:"Événements",title:"Faire remonter une action vers le parent",code:"function Enfant({ valeur, onAjouter }) {\n  return <button onClick={onAjouter}>{valeur}</button>;\n}\nfunction App() {\n  const [n, setN] = useState(0);\n  return <Enfant valeur={n} onAjouter={() => setN(v => v + 1)} />;\n}",
+ok:"Le clic augmente n dans App, puis l’enfant reçoit la nouvelle prop",bad:["L’enfant modifie directement sa prop valeur","Une fonction ne peut pas être passée en prop","Le clic ne peut pas modifier l’état du parent"],
+reason:"L’état du parent change et l’enfant se met à jour.",mech:"L’enfant appelle la fonction reçue ; cette fonction a été définie dans le parent et peut donc modifier son état. React relance ensuite le rendu avec la nouvelle valeur.",
+fix:"",lesson:"Les données descendent par props ; les actions remontent via des fonctions passées en props."},
+
+/* ===== Rendu conditionnel, listes & key (4) ===== */
+{cat:"Conditions & listes",title:"Le piège du zéro avec &&",code:"function App() {\n  const [n] = useState(0);\n  return <div>{n && <p>Messages</p>}</div>;\n}",
+ok:"Le chiffre 0 s’affiche",bad:["Rien ne s’affiche","Le texte Messages s’affiche","Une erreur est déclenchée"],
+reason:"React affiche 0 dans la div.",mech:"0 && x vaut 0 en JavaScript, et React sait afficher un nombre. Seuls false, null, undefined et true ne produisent rien à l’écran.",
+fix:"{n > 0 && <p>Messages</p>}",lesson:"Avec &&, utiliser une condition booléenne explicite."},
+{cat:"Conditions & listes",title:"Objet comme enfant JSX",code:"function App() {\n  const user = { nom: \"Sara\" };\n  return <p>{user}</p>;\n}",
+ok:"Erreur : un objet ordinaire n’est pas un enfant valide",bad:["Affiche [object Object]","Affiche Sara","Affiche l’objet au format JSON"],
+reason:"React lève une erreur : objects are not valid as a React child.",mech:"Les accolades acceptent du texte, des nombres, des éléments ou des tableaux d’éléments, mais pas un objet brut.",
+fix:"return <p>{user.nom}</p>;",lesson:"Afficher une propriété de l’objet, pas l’objet lui-même."},
+{cat:"Conditions & listes",title:"key = index et insertion en haut",code:"{items.map((it, i) => (\n  <li key={i}>\n    {it.nom} <input />\n  </li>\n))}\n// L’utilisateur tape « A » dans le champ de la 1re ligne,\n// puis on ajoute un élément en haut de la liste.",
+ok:"Le texte « A » reste dans le champ de la 1re position, donc devant le mauvais élément",bad:["Le texte « A » suit l’élément d’origine","Les champs sont automatiquement vidés","React affiche une erreur bloquante"],
+reason:"La key basée sur l’index colle l’état à la position.",mech:"Après l’insertion, l’ancien élément passe en position 2 mais la key 0 désigne maintenant le nouvel élément. React réutilise donc le champ de la position 0, avec son texte.",
+fix:"{items.map(it => (\n  <li key={it.id}>{it.nom} <input /></li>\n))}",lesson:"key = identifiant stable issu des données ; éviter l’index si la liste peut bouger. Math.random() est pire : tout est recréé à chaque rendu."},
+{cat:"Conditions & listes",title:"Changer la key d’un composant",code:"function Compteur() {\n  const [n, setN] = useState(0);\n  return <button onClick={() => setN(v => v + 1)}>{n}</button>;\n}\n// Le parent passe de <Compteur key=\"A\" />\n// à <Compteur key=\"B\" /> alors que n valait 3.",
+ok:"Le compteur repart de 0",bad:["Le compteur garde 3","n devient la lettre B","Erreur : une key ne peut pas être une chaîne"],
+reason:"Une nouvelle key recrée le composant et remet son état à zéro.",mech:"La key participe à l’identité d’une instance. Avec une key différente, React démonte l’ancienne instance et en monte une nouvelle, avec un état neuf.",
+fix:"",lesson:"Changer la key est une façon volontaire de réinitialiser l’état d’un composant."},
+
+/* ===== Formulaires (4) ===== */
+{cat:"Formulaires",title:"value sans onChange",code:"function Champ() {\n  const [nom, setNom] = useState('Sara');\n  return <input value={nom} />;\n}",
+ok:"Le champ est figé : on ne peut pas modifier le texte, et React avertit",bad:["Le champ se met à jour à chaque frappe","Le champ est vidé au premier rendu","Le champ devient non contrôlé automatiquement"],
+reason:"Le champ est bloqué sur la valeur de l’état.",mech:"Avec value, React est la source de vérité : l’affichage vient de l’état. Sans onChange pour mettre cet état à jour, la saisie est annulée à chaque frappe.",
+fix:"<input value={nom} onChange={e => setNom(e.target.value)} />\n// ou, non contrôlé :\n<input defaultValue=\"Sara\" />",lesson:"Contrôlé = value + onChange ; non contrôlé = defaultValue + ref."},
+{cat:"Formulaires",title:"Lire un champ non contrôlé",code:"const inputRef = useRef(null);\nfunction envoyer() { /* ??? */ }\nreturn (\n  <>\n    <input ref={inputRef} defaultValue=\"Sara\" />\n    <button onClick={envoyer}>OK</button>\n  </>\n);",
+ok:"inputRef.current.value, lu au moment voulu",bad:["inputRef.value","props.value","useState lit automatiquement la valeur"],
+reason:"La ref donne accès à l’élément du DOM.",mech:"Pour un champ non contrôlé, la valeur vit dans la page. useRef renvoie l’objet { current }, et current contient l’élément <input> une fois monté.",
+fix:"function envoyer() {\n  console.log(inputRef.current.value);\n}",lesson:"ref.current.value à la demande, par exemple à l’envoi."},
+{cat:"Formulaires",title:"Envoi d’un formulaire",code:"function handleSubmit(e) {\n  // ??? \n  console.log('envoi');\n}\n<form onSubmit={handleSubmit}>…</form>",
+ok:"e.preventDefault() pour empêcher le rechargement de la page",bad:["e.stopLoop() pour éviter la boucle","e.reset() pour vider les champs","Rien : React empêche déjà le rechargement"],
+reason:"Sans preventDefault, le navigateur recharge la page.",mech:"Le comportement par défaut d’un formulaire HTML est d’envoyer la requête et de recharger la page. React ne l’annule pas à votre place.",
+fix:"function handleSubmit(e) {\n  e.preventDefault();\n  console.log('envoi');\n}",lesson:"onSubmit : appeler d’abord e.preventDefault()."},
+{cat:"Formulaires",title:"Case à cocher contrôlée",code:"const [accepte, setAccepte] = useState(false);\n<input type=\"checkbox\" ??? onChange={e => setAccepte(/* ? */)} />",
+ok:"checked={accepte} et e.target.checked",bad:["value={accepte} et e.target.value","selected={accepte} et e.target.selected","defaultText={accepte} et e.target.text"],
+reason:"Une case à cocher se lie à checked, pas à value.",mech:"L’information d’une case est un booléen, exposé par la propriété checked de l’élément. value contient une chaîne, utilisée pour d’autres types de champs.",
+fix:"<input type=\"checkbox\" checked={accepte}\n  onChange={e => setAccepte(e.target.checked)} />",lesson:"Case à cocher : checked / e.target.checked."},
+
+/* ===== useEffect (8) ===== */
+{cat:"useEffect",title:"Effet sans tableau de dépendances",code:"useEffect(() => {\n  console.log(\"effet\");\n});",
+ok:"Après chaque rendu validé du composant",bad:["Uniquement au premier rendu","Uniquement lors d’un clic","Jamais"],
+reason:"Sans deuxième argument, l’effet suit tous les rendus.",mech:"Sans tableau, React ne compare aucune dépendance : l’effet est réexécuté après chaque rendu. Un changement d’état qui provoque un rendu le relance.",
+fix:"",lesson:"Absence de tableau ≠ tableau vide."},
+{cat:"useEffect",title:"Tableau vide et remontage",code:"useEffect(() => {\n  console.log(\"montage\");\n}, []);\n// Le composant est démonté puis remonté (production)",
+ok:"« montage » s’affiche de nouveau, car un nouveau montage reconfigure l’effet",bad:["L’effet ne s’exécute plus jamais","L’effet attend un changement de prop","React interdit de remonter le composant"],
+reason:"[] veut dire « au montage », pas « une fois dans toute la vie de l’application ».",mech:"Chaque montage exécute l’effet. En développement avec StrictMode, React ajoute volontairement un cycle configuration → nettoyage → configuration pour détecter les effets mal nettoyés.",
+fix:"",lesson:"[] n’empêche pas la réexécution lors d’un remontage."},
+{cat:"useEffect",title:"Rendus sans changement de dépendance",code:"useEffect(() => {\n  console.log(\"effet\");\n}, [n]);\n// Après le montage, le composant est rendu 3 fois\n// à cause d’un autre état ; n ne change pas.",
+ok:"0 exécution supplémentaire",bad:["1 exécution supplémentaire","3 exécutions supplémentaires","4 exécutions supplémentaires"],
+reason:"L’effet ne dépend que de n, qui n’a pas changé.",mech:"Rendre un composant et exécuter un effet sont deux choses différentes. React compare les dépendances avec Object.is et ne relance l’effet que si l’une d’elles a changé.",
+fix:"",lesson:"Nouveau rendu ≠ nouvelle exécution de l’effet."},
+{cat:"useEffect",title:"Boucle infinie",code:"const [n, setN] = useState(0);\nuseEffect(() => {\n  setN(n + 1);\n}, [n]);",
+ok:"Boucle : n change, ce qui relance l’effet qui change n, etc.",bad:["L’effet s’exécute une seule fois","setN est interdit dans un effet","[n] empêche les mises à jour"],
+reason:"L’effet modifie sa propre dépendance.",mech:"L’effet incrémente n, ce qui provoque un rendu avec un nouveau n ; comme n a changé, l’effet repart, et le cycle continue indéfiniment.",
+fix:"// Si c’est une réaction à un clic :\n<button onClick={() => setN(v => v + 1)}>+1</button>",lesson:"Ne pas modifier systématiquement une dépendance depuis son propre effet ; une action utilisateur va dans un gestionnaire d’événement."},
+{cat:"useEffect",title:"Intervalle sans nettoyage",code:"useEffect(() => {\n  setInterval(() => console.log(\"tic\"), 1000);\n}, []);",
+ok:"La minuterie continue après le démontage du composant",bad:["React arrête automatiquement l’intervalle","Le composant ne peut pas être démonté","L’intervalle n’est jamais démarré"],
+reason:"Sans clearInterval, la minuterie reste active.",mech:"setInterval appartient au navigateur, pas à React. Sans fonction de nettoyage, il continue après le démontage et peut mener à des traitements inutiles, voire des fuites.",
+fix:"useEffect(() => {\n  const id = setInterval(() => console.log(\"tic\"), 1000);\n  return () => clearInterval(id);\n}, []);",lesson:"Toute ressource démarrée dans un effet doit être libérée dans son nettoyage."},
+{cat:"useEffect",title:"Ordre du nettoyage",code:"useEffect(() => {\n  connect(serveur);\n  return () => disconnect(serveur);\n}, [serveur]);\n// serveur passe de A à B",
+ok:"disconnect(A) puis connect(B)",bad:["connect(B) puis disconnect(A)","connect(A) puis connect(B)","Rien, car serveur n’est pas un état"],
+reason:"React nettoie l’ancienne synchronisation avant de créer la nouvelle.",mech:"La fonction de nettoyage retournée est appelée avant la réexécution de l’effet quand une dépendance change, avec les valeurs de l’ancien rendu (A). Ensuite l’effet est relancé avec B.",
+fix:"",lesson:"Nettoyage : avant resynchronisation et au démontage."},
+{cat:"useEffect",title:"Valeur périmée dans un effet",code:"useEffect(() => {\n  const id = setInterval(() => console.log(count), 1000);\n  return () => clearInterval(id);\n}, []);\n// count augmente avec des clics",
+ok:"Le journal continue d’afficher la valeur de count du premier rendu",bad:["Il affiche toujours le dernier count","Il crée un nouvel intervalle chaque seconde","Il modifie count"],
+reason:"La fonction de l’intervalle a capturé le count du rendu initial.",mech:"Le tableau [] ne contient pas count, alors que l’effet le lit. L’effet n’est pas resynchronisé et garde la valeur capturée au montage.",
+fix:"useEffect(() => {\n  const id = setInterval(() => console.log(count), 1000);\n  return () => clearInterval(id);\n}, [count]);",lesson:"Lister dans les dépendances toutes les valeurs réactives lues par l’effet."},
+{cat:"useEffect",title:"Réponse réseau obsolète",code:"useEffect(() => {\n  fetch('/api?q=' + q)\n    .then(r => r.json())\n    .then(setResultat);\n}, [q]);\n// Recherche « a », puis « ab » ; la réponse de « a » arrive en dernier",
+ok:"La réponse obsolète peut écraser le bon résultat",bad:["Les réponses arrivent toujours dans l’ordre des requêtes","React annule automatiquement les anciennes requêtes","Le navigateur bloque obligatoirement la première requête"],
+reason:"L’ordre d’arrivée des réponses n’est pas garanti.",mech:"Sans nettoyage, rien n’empêche une réponse ancienne d’appeler setResultat après la bonne. Le nettoyage peut marquer l’effet comme périmé ou annuler la requête.",
+fix:"useEffect(() => {\n  let ignore = false;\n  fetch('/api?q=' + q)\n    .then(r => r.json())\n    .then(d => { if (!ignore) setResultat(d); });\n  return () => { ignore = true; };\n}, [q]);",lesson:"Gérer la concurrence entre requêtes : drapeau ignore ou AbortController."},
+
+/* ===== useRef (3) ===== */
+{cat:"useRef",title:"Modifier current",code:"const compteur = useRef(0);\nfunction clic() { compteur.current++; }\nreturn <button onClick={clic}>+</button>;",
+ok:"La valeur change, mais aucun nouveau rendu n’est déclenché",bad:["Chaque clic déclenche un rendu","current est en lecture seule","useRef recrée la boîte à chaque rendu"],
+reason:"Modifier current ne demande pas de rendu.",mech:"useRef renvoie le même objet { current } à chaque rendu. React n’observe pas current : le modifier ne redessine pas l’interface.",
+fix:"",lesson:"useRef : valeur mutable qui persiste sans provoquer de rendu."},
+{cat:"useRef",title:"Afficher une ref à l’écran",code:"function App() {\n  const compteur = useRef(0);\n  return (\n    <>\n      <p>{compteur.current}</p>\n      <button onClick={() => compteur.current++}>+</button>\n    </>\n  );\n}\n// 3 clics sur le bouton, sans autre rendu",
+ok:"Le paragraphe affiche toujours 0",bad:["Il affiche 3","Il affiche 1, 2 puis 3 à chaque clic","Une erreur est déclenchée"],
+reason:"Rien ne provoque de nouveau rendu, donc l’affichage n’est pas actualisé.",mech:"current vaut bien 3 en mémoire, mais le JSX n’est réévalué qu’au prochain rendu. Une valeur qui doit apparaître à l’écran doit être un état.",
+fix:"const [n, setN] = useState(0);\n<button onClick={() => setN(v => v + 1)}>{n}</button>",lesson:"Valeur affichée → useState ; valeur interne non affichée → useRef."},
+{cat:"useRef",title:"Donner le focus à un champ",code:"const inputRef = useRef(null);\n<input ref={inputRef} />\n<button onClick={() => /* ??? */}>Activer</button>",
+ok:"inputRef.current.focus()",bad:["inputRef.focus()","focus(inputRef)","setFocus(inputRef.current)"],
+reason:"focus() est une méthode de l’élément du DOM, accessible via current.",mech:"React place l’élément <input> dans inputRef.current après le montage. On appelle alors la méthode focus() du DOM, dans un gestionnaire d’événement.",
+fix:"onClick={() => inputRef.current.focus()}",lesson:"ref.current donne l’élément du DOM : focus(), select(), blur()…"},
+
+/* ===== useReducer (3) ===== */
+{cat:"useReducer",title:"Mutation dans un reducer",code:"function reducer(state, action) {\n  switch (action.type) {\n    case 'AJOUTER':\n      state.push(action.payload);\n      return state;\n    default: return state;\n  }\n}",
+ok:"Incorrect : le reducer doit rester pur et renvoyer un nouveau tableau",bad:["Correct : push est la méthode recommandée","Correct : React clone l’état avant d’appeler le reducer","Correct, à condition d’utiliser useEffect"],
+reason:"Le reducer mute l’état existant.",mech:"React compare l’ancien et le nouvel état avec Object.is. Si le même tableau est renvoyé, la mise à jour peut être ignorée. Un reducer doit être une fonction pure, sans mutation.",
+fix:"case 'AJOUTER':\n  return [...state, action.payload];",lesson:"Reducer pur : calculer un nouvel état, ne jamais modifier l’ancien."},
+{cat:"useReducer",title:"Calcul avec payload",code:"function reducer(state, action) {\n  switch (action.type) {\n    case 'ajouter': return state + action.payload;\n    default: return state;\n  }\n}\nconst [count, dispatch] = useReducer(reducer, 10);\ndispatch({ type: 'ajouter', payload: 5 });",
+ok:"15",bad:["5","10","Erreur : payload n’existe pas"],
+reason:"Le nouvel état est 10 + 5 = 15.",mech:"dispatch envoie l’action à React, qui appelle reducer(10, action). Le case 'ajouter' ajoute action.payload à l’état et renvoie 15 ; le composant est rendu avec cette valeur.",
+fix:"",lesson:"payload = donnée transportée par l’action."},
+{cat:"useReducer",title:"Reducer sans default",code:"function reducer(state, action) {\n  switch (action.type) {\n    case 'VIDER': return [];\n  }\n}\nconst [panier, dispatch] = useReducer(reducer, [1, 2]);\ndispatch({ type: 'INCONNU' });\n// Le JSX affiche {panier.length}",
+ok:"L’état devient undefined et panier.length provoque une erreur",bad:["L’état reste [1, 2] automatiquement","L’état devient []","dispatch est ignoré par React"],
+reason:"La fonction ne renvoie rien pour une action inconnue.",mech:"Sans default, la fonction renvoie undefined. Ce undefined devient le nouvel état, et panier.length lève une TypeError.",
+fix:"default:\n  return state;",lesson:"Toujours terminer le switch par default: return state."},
+
+/* ===== useContext (2) ===== */
+{cat:"useContext",title:"Consommer un contexte sans Provider",code:"const UserContext = createContext(null);\nfunction Profil() {\n  const { user } = useContext(UserContext);\n  return <p>{user}</p>;\n}\n// Profil est rendu hors de tout <UserContext.Provider>",
+ok:"Erreur : la valeur par défaut est null, et la déstructuration de null échoue",bad:["user vaut undefined et le composant s’affiche normalement","React crée automatiquement un Provider","useContext renvoie une chaîne vide"],
+reason:"Sans Provider, useContext renvoie la valeur par défaut, ici null.",mech:"Déstructurer null provoque une TypeError. React ne crée pas de Provider tout seul : la valeur utilisée est celle donnée à createContext.",
+fix:"<UserContext.Provider value={{ user: 'Ali' }}>\n  <Profil />\n</UserContext.Provider>",lesson:"Entourer les consommateurs d’un Provider, ou prévoir une valeur par défaut exploitable."},
+{cat:"useContext",title:"Quel Provider est utilisé ?",code:"const ThemeContext = createContext('clair');\n<ThemeContext.Provider value=\"sombre\">\n  <ThemeContext.Provider value=\"bleu\">\n    <Bouton />   {/* useContext(ThemeContext) */}\n  </ThemeContext.Provider>\n</ThemeContext.Provider>",
+ok:"« bleu » : le Provider le plus proche au-dessus du composant",bad:["« sombre » : le Provider le plus éloigné","« clair » : la valeur par défaut","Un tableau avec les deux valeurs"],
+reason:"useContext lit le Provider le plus proche dans l’arbre.",mech:"React remonte l’arbre à partir du composant consommateur et s’arrête au premier Provider du même contexte. La valeur par défaut n’est utilisée que s’il n’y en a aucun.",
+fix:"",lesson:"Provider le plus proche, sinon valeur par défaut."}
+];
+
+// --- mélange des propositions ---
+function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+const questions=Q.map(q=>{const opts=shuffle([q.ok].concat(q.bad));return Object.assign({},q,{options:opts,correct:opts.indexOf(q.ok)});});
+const N=questions.length;
+const answers=Array(N).fill(null);let validated=false,lastRight=0;
+const $=id=>document.getElementById(id);
+const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
+const L=j=>String.fromCharCode(65+j);
+const mount=$('questions');
+questions.forEach((q,i)=>{
+  const card=el('article','question');card.id='q'+(i+1);
+  const top=el('div','qtop');top.append(el('span','num','QUESTION '+String(i+1).padStart(2,'0')+' / '+N),el('span','cat',q.cat));
+  card.append(top,el('h3','',q.title));
+  const code=el('pre','code');code.textContent=q.code;card.append(code,el('div','qprompt','Quelle proposition est correcte ?'));
+  const opts=el('div','options');
+  q.options.forEach((o,j)=>{const lab=el('label','opt');const inp=el('input');inp.type='radio';inp.name='question'+i;inp.value=j;inp.setAttribute('aria-label','Réponse '+L(j));
+    inp.addEventListener('change',()=>{if(validated)return;answers[i]=j;progress();});lab.append(inp,el('span','',L(j)+'. '+o));opts.append(lab);});
+  card.append(opts);const ex=el('section','explain hidden');ex.id='ex'+i;card.append(ex);mount.append(card);
+});
+function progress(){const n=answers.filter(v=>v!==null).length;$('progressText').textContent=n+' / '+N+' réponses';$('bar').style.width=100*n/N+'%';}
+function fmt(x){return String(x).replace('.',',');}
+function validate(){
+  const un=answers.findIndex(v=>v===null);
+  if(un!==-1){const w=$('missing');w.textContent='Il reste '+answers.filter(v=>v===null).length+' question(s) sans réponse. Première question manquante : n° '+(un+1)+'.';w.classList.remove('hidden');$('q'+(un+1)).scrollIntoView({behavior:'smooth',block:'center'});return;}
+  validated=true;$('missing').classList.add('hidden');let right=0;const byCat={};
+  questions.forEach((q,i)=>{
+    const ok=answers[i]===q.correct;if(ok)right++;
+    (byCat[q.cat]=byCat[q.cat]||[0,0])[1]++;if(ok)byCat[q.cat][0]++;
+    const card=$('q'+(i+1));
+    card.querySelectorAll('.opt').forEach((lab,j)=>{lab.querySelector('input').disabled=true;lab.classList.add('disabled');if(j===q.correct)lab.classList.add('correct');if(j===answers[i]&&!ok)lab.classList.add('incorrect');});
+    const ex=$('ex'+i);ex.classList.remove('hidden');ex.replaceChildren();
+    ex.append(el('div','status '+(ok?'good':'bad'),ok?'✓ Bonne réponse':'✕ Réponse incorrecte'));
+    if(!ok)ex.append(el('p','','Votre réponse : '+L(answers[i])+'. '+q.options[answers[i]]));
+    ex.append(el('strong','','Réponse correcte : '+L(q.correct)+'. '+q.options[q.correct]),el('p','',q.reason),el('strong','','Pourquoi ?'),el('p','',q.mech));
+    if(q.fix){ex.append(el('strong','','Code correct / alternative recommandée :'));const p=el('pre','code detailcode');p.textContent=q.fix;ex.append(p);}
+    if(q.lesson)ex.append(el('strong','','À retenir'),el('p','',q.lesson));
+  });
+  lastRight=right;const note=right*20/N;
+  const name=$('name').value.trim(),cne=$('codeStudent').value.trim();
+  $('person').textContent=[name,cne].filter(Boolean).join(' · ')||'Étudiant(e)';
+  $('score').textContent=fmt(note)+' / 20';$('correctCount').textContent=right+' / '+N;$('percent').textContent=Math.round(100*right/N)+' %';
+  $('feedback').textContent=note>=17?'Excellent travail ! Les mécanismes de React sont très bien maîtrisés.':note>=14?'Très bon résultat. Relisez les pièges signalés en rouge pour consolider.':note>=10?'Bases acquises. Revoyez les catégories où votre score est faible, puis recommencez.':'Des révisions sont nécessaires. Étudiez chaque explication, refaites les tutoriels, puis recommencez.';
+  const cats=$('cats');cats.replaceChildren();Object.keys(byCat).forEach(c=>{const d=el('div','',c);d.append(el('b','',byCat[c][0]+'/'+byCat[c][1]));cats.append(d);});
+  $('results').classList.remove('hidden');$('submit').disabled=true;$('submit').textContent='Évaluation terminée';
+  $('helper').textContent='Évaluation terminée. Consultez les corrections détaillées sous chaque question.';
+  $('results').scrollIntoView({behavior:'smooth'});
+}
+$('submit').addEventListener('click',validate);
+$('firstWrong').addEventListener('click',()=>{const i=answers.findIndex((a,k)=>a!==questions[k].correct);const t=i===-1?$('results'):$('q'+(i+1));t.scrollIntoView({behavior:'smooth',block:'center'});});
+$('copy').addEventListener('click',()=>{
+  const name=$('name').value.trim()||'Non renseigné',cne=$('codeStudent').value.trim()||'Non renseigné';
+  const txt='Évaluation finale React\nNom : '+name+'\nCode : '+cne+'\nNote : '+fmt(lastRight*20/N)+' / 20 ('+lastRight+'/'+N+' bonnes réponses)';
+  const m=$('copyMsg');
+  try{navigator.clipboard.writeText(txt).then(()=>{m.textContent='Bilan copié.';},()=>{m.textContent=txt;});}catch(e){m.textContent=txt;}
+});
+$('reset').addEventListener('click',()=>$('askReset').classList.remove('hidden'));
+$('noReset').addEventListener('click',()=>$('askReset').classList.add('hidden'));
+$('yesReset').addEventListener('click',()=>location.reload());
+progress();
+</script></body></html>

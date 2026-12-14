@@ -76,10 +76,16 @@ internal sealed class CompilationExportRunner
                 TimeSpan.Zero);
         }
 
-        bool allFullDuration = AreAllClipsFullDuration(job.Clips);
-        if (File.Exists(_ffprobePath) && (job.Mode == ExportMode.Fast || allFullDuration))
+        (CompilationExportJob? sanitizedJob, ExportResult? validationError) = SanitizeJobClips(job);
+        if (validationError is not null || sanitizedJob is null)
         {
-            ExportResult? fastResult = await TryRunFastLosslessAsync(job, progress, ct).ConfigureAwait(false);
+            return validationError ?? new ExportResult(ExportOutcome.Failed, "Aucune vidéo à compiler.", null, null, null, TimeSpan.Zero);
+        }
+
+        bool allFullDuration = AreAllClipsFullDuration(sanitizedJob.Clips);
+        if (File.Exists(_ffprobePath) && (sanitizedJob.Mode == ExportMode.Fast || allFullDuration))
+        {
+            ExportResult? fastResult = await TryRunFastLosslessAsync(sanitizedJob, progress, ct).ConfigureAwait(false);
             if (fastResult is not null)
             {
                 return fastResult;
@@ -90,10 +96,10 @@ internal sealed class CompilationExportRunner
                 return new ExportResult(ExportOutcome.Cancelled, "Export annulé", null, null, null, TimeSpan.Zero);
             }
 
-            progress.Report(new ExportProgress(job.JobId, 0.0, TimeSpan.Zero));
+            progress.Report(new ExportProgress(sanitizedJob.JobId, 0.0, TimeSpan.Zero));
         }
 
-        return await RunReencodedAsync(job, progress, ct).ConfigureAwait(false);
+        return await RunReencodedAsync(sanitizedJob, progress, ct).ConfigureAwait(false);
     }
 
     private async Task<ExportResult?> TryRunFastLosslessAsync(
@@ -208,6 +214,12 @@ internal sealed class CompilationExportRunner
                         }
 
                         double actualAudioDur = await ProbeAudioDurationAsync(aChunkPath, ct).ConfigureAwait(false);
+                        if (actualAudioDur <= 0.01 || (chunkVideoDur > 0.35 && actualAudioDur < chunkVideoDur - 0.25))
+                        {
+                            _logger.Warn($"Audio absent ou trop court sur le plan #{i + 1} ({actualAudioDur:F2} s < {chunkVideoDur:F2} s). Repli vers ré-encodage.");
+                            return null;
+                        }
+
                         if (actualAudioDur > chunkVideoDur + 0.002 && chunkVideoDur > 0.08)
                         {
                             double tighterDur = Math.Max(0.04, chunkVideoDur - 0.045);
@@ -277,7 +289,7 @@ internal sealed class CompilationExportRunner
             {
                 try
                 {
-                    File.Move(partPath, job.OutputPath, overwrite: true);
+                    await MoveFileWithRetriesAsync(partPath, job.OutputPath, _logger).ConfigureAwait(false);
                     progress.Report(new ExportProgress(job.JobId, 1.0, stopwatch.Elapsed));
                     _logger.Info(
                         $"Compilation sans perte réussie : {job.OutputPath} | Plans={job.Clips.Count} | Durée={stopwatch.Elapsed.TotalSeconds:F2} s | Taille={finalBytes} octets");
@@ -328,32 +340,121 @@ internal sealed class CompilationExportRunner
         IProgress<ExportProgress> progress,
         CancellationToken ct)
     {
-        ExportResult firstAttempt = await RunReencodedAttemptAsync(job, job.Encoder, progress, ct).ConfigureAwait(false);
+        (CompilationExportJob preparedJob, HashSet<int>? forceScaleIndices) = await PrepareReencodedJobAsync(job, ct).ConfigureAwait(false);
+
+        ExportResult firstAttempt = await RunReencodedAttemptAsync(
+            preparedJob,
+            forceScaleIndices,
+            preparedJob.Encoder,
+            progress,
+            ct).ConfigureAwait(false);
 
         if (firstAttempt.Outcome == ExportOutcome.Failed
-            && job.AllowCpuFallback
-            && job.Encoder != EncoderKind.Cpu
+            && preparedJob.AllowCpuFallback
+            && preparedJob.Encoder != EncoderKind.Cpu
             && !ct.IsCancellationRequested)
         {
             _logger.Warn(
-                $"Échec de l'encodeur matériel {job.Encoder} pour la compilation. Repli automatique sur CPU (libx264). Détails : {firstAttempt.TechnicalDetails}");
+                $"Échec de l'encodeur matériel {preparedJob.Encoder} pour la compilation. Repli automatique sur CPU (libx264). Détails : {firstAttempt.TechnicalDetails}");
 
-            progress.Report(new ExportProgress(job.JobId, 0.0, TimeSpan.Zero));
-            return await RunReencodedAttemptAsync(job, EncoderKind.Cpu, progress, ct).ConfigureAwait(false);
+            progress.Report(new ExportProgress(preparedJob.JobId, 0.0, TimeSpan.Zero));
+            return await RunReencodedAttemptAsync(
+                preparedJob,
+                forceScaleIndices,
+                EncoderKind.Cpu,
+                progress,
+                ct).ConfigureAwait(false);
         }
 
         return firstAttempt;
     }
 
+    private async Task<(CompilationExportJob Job, HashSet<int>? ForceScaleIndices)> PrepareReencodedJobAsync(
+        CompilationExportJob job,
+        CancellationToken ct)
+    {
+        if (!File.Exists(_ffprobePath))
+        {
+            return (job, null);
+        }
+
+        Dictionary<string, ClipStreamSignature?> signatures = await ProbeDistinctClipsAsync(job.Clips, ct).ConfigureAwait(false);
+        var updatedClips = new List<CompilationClip>(job.Clips.Count);
+        HashSet<int>? forceScaleIndices = null;
+        bool clipsChanged = false;
+
+        for (int i = 0; i < job.Clips.Count; i++)
+        {
+            CompilationClip clip = job.Clips[i];
+            if (signatures.TryGetValue(clip.Media.Path, out ClipStreamSignature? sig) && sig is not null)
+            {
+                if (sig.HasAudio != clip.Media.HasAudio)
+                {
+                    clip = clip with { Media = clip.Media with { HasAudio = sig.HasAudio } };
+                    clipsChanged = true;
+                }
+
+                if (!string.Equals(sig.SampleAspectRatio, "1:1", StringComparison.Ordinal))
+                {
+                    forceScaleIndices ??= new HashSet<int>();
+                    forceScaleIndices.Add(i);
+                }
+            }
+
+            updatedClips.Add(clip);
+        }
+
+        CompilationExportJob preparedJob = clipsChanged ? job with { Clips = updatedClips } : job;
+        return (preparedJob, forceScaleIndices);
+    }
+
     private async Task<ExportResult> RunReencodedAttemptAsync(
         CompilationExportJob job,
+        IReadOnlySet<int>? forceScaleIndices,
+        EncoderKind encoderToUse,
+        IProgress<ExportProgress> progress,
+        CancellationToken ct)
+    {
+        if (job.Clips.Count <= 8)
+        {
+            (ExportResult? singlePassResult, bool shouldFallbackToStaged) = await TryRunSinglePassReencodedAsync(
+                job,
+                forceScaleIndices,
+                encoderToUse,
+                progress,
+                ct).ConfigureAwait(false);
+
+            if (singlePassResult is not null && !shouldFallbackToStaged)
+            {
+                return singlePassResult;
+            }
+
+            if (ct.IsCancellationRequested)
+            {
+                return singlePassResult ?? new ExportResult(ExportOutcome.Cancelled, "Export annulé", null, null, encoderToUse, TimeSpan.Zero);
+            }
+
+            progress.Report(new ExportProgress(job.JobId, 0.0, TimeSpan.Zero));
+        }
+
+        return await RunStagedReencodedAsync(
+            job,
+            forceScaleIndices,
+            encoderToUse,
+            progress,
+            ct).ConfigureAwait(false);
+    }
+
+    private async Task<(ExportResult? Result, bool ShouldFallbackToStaged)> TryRunSinglePassReencodedAsync(
+        CompilationExportJob job,
+        IReadOnlySet<int>? forceScaleIndices,
         EncoderKind encoderToUse,
         IProgress<ExportProgress> progress,
         CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
         string partPath = ExportPlanner.GetTemporaryPartPath(job.OutputPath);
-        string filterScript = FfmpegArgsBuilder.BuildCompilationFilterScript(job.Clips, out bool hasAudio);
+        string filterScript = FfmpegArgsBuilder.BuildCompilationFilterScript(job.Clips, out bool hasAudio, forceScaleIndices);
         bool useFilterFile = !FfmpegArgsBuilder.CanPassFilterComplexInline(filterScript, job.Clips.Select(c => c.Media.Path));
         string? tempDir = useFilterFile
             ? Path.Combine(Path.GetTempPath(), "VideoSplitter", $"compile_{Guid.NewGuid():N}")
@@ -373,15 +474,35 @@ internal sealed class CompilationExportRunner
             }
 
             CompilationExportJob effectiveJob = job with { Encoder = encoderToUse };
-            List<string> args = FfmpegArgsBuilder.BuildCompilationArgs(
-                effectiveJob,
-                filterArgument,
-                useFilterFile,
-                hasAudio,
-                partPath);
+            string? currentFpsSyncArg = "-fps_mode";
+            bool useAltFilterFlag = false;
+
+            List<string> BuildArgsForAttempt()
+            {
+                List<string> built = FfmpegArgsBuilder.BuildCompilationArgs(
+                    effectiveJob,
+                    filterArgument,
+                    useFilterFile,
+                    hasAudio,
+                    partPath,
+                    currentFpsSyncArg);
+
+                if (useFilterFile && useAltFilterFlag)
+                {
+                    int idx = built.IndexOf("-/filter_complex");
+                    if (idx >= 0)
+                    {
+                        built[idx] = "-filter_complex_script";
+                    }
+                }
+
+                return built;
+            }
+
+            List<string> args = BuildArgsForAttempt();
             commandLineText = FormatCommandLine(args);
 
-            _logger.Info($"Démarrage compilation ré-encodée ({job.Clips.Count} plan(s), Encodeur={encoderToUse}) : ffmpeg {commandLineText}");
+            _logger.Info($"Démarrage compilation ré-encodée directe ({job.Clips.Count} plan(s), Encodeur={encoderToUse}) : ffmpeg {commandLineText}");
 
             double totalDurationUs = 0.0;
             for (int i = 0; i < job.Clips.Count; i++)
@@ -399,25 +520,41 @@ internal sealed class CompilationExportRunner
                 progress,
                 ct).ConfigureAwait(false);
 
-            if (exitCode != 0
-                && useFilterFile
-                && stderrTail.Contains("Unrecognized option '/filter_complex'", StringComparison.OrdinalIgnoreCase))
+            for (int retry = 0; retry < 3 && exitCode != 0 && !ct.IsCancellationRequested; retry++)
             {
-                int flagIndex = args.IndexOf("-/filter_complex");
-                if (flagIndex >= 0)
+                bool adjusted = false;
+                if (useFilterFile && !useAltFilterFlag && IsFilterScriptFlagUnsupported(stderrTail))
                 {
-                    args[flagIndex] = "-filter_complex_script";
-                    commandLineText = FormatCommandLine(args);
-                    await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
-                    (exitCode, stderrTail) = await RunFfmpegWithProgressAsync(
-                        args,
-                        job.JobId,
-                        totalDurationUs,
-                        belowNormalPriority: encoderToUse == EncoderKind.Cpu,
-                        stopwatch,
-                        progress,
-                        ct).ConfigureAwait(false);
+                    useAltFilterFlag = true;
+                    adjusted = true;
                 }
+                else if (currentFpsSyncArg == "-fps_mode" && IsFpsModeUnsupported(stderrTail))
+                {
+                    currentFpsSyncArg = "-vsync";
+                    adjusted = true;
+                }
+                else if (currentFpsSyncArg == "-vsync" && IsVsyncUnsupported(stderrTail))
+                {
+                    currentFpsSyncArg = null;
+                    adjusted = true;
+                }
+
+                if (!adjusted)
+                {
+                    break;
+                }
+
+                args = BuildArgsForAttempt();
+                commandLineText = FormatCommandLine(args);
+                await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
+                (exitCode, stderrTail) = await RunFfmpegWithProgressAsync(
+                    args,
+                    job.JobId,
+                    totalDurationUs,
+                    belowNormalPriority: encoderToUse == EncoderKind.Cpu,
+                    stopwatch,
+                    progress,
+                    ct).ConfigureAwait(false);
             }
 
             stopwatch.Stop();
@@ -426,11 +563,232 @@ internal sealed class CompilationExportRunner
             {
                 try
                 {
-                    File.Move(partPath, job.OutputPath, overwrite: true);
+                    await MoveFileWithRetriesAsync(partPath, job.OutputPath, _logger).ConfigureAwait(false);
                     progress.Report(new ExportProgress(job.JobId, 1.0, stopwatch.Elapsed));
 
                     _logger.Info(
                         $"Compilation réussie : {job.OutputPath} | Encodeur={encoderToUse} | Durée={stopwatch.Elapsed.TotalSeconds:F2} s | Taille={partSize} octets");
+
+                    return (new ExportResult(
+                        ExportOutcome.Success,
+                        null,
+                        null,
+                        job.OutputPath,
+                        encoderToUse,
+                        stopwatch.Elapsed), false);
+                }
+                catch (Exception ex)
+                {
+                    await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
+                    _logger.Error($"Impossible de finaliser la compilation '{job.OutputPath}'", ex);
+                    string message = ex is UnauthorizedAccessException
+                        ? "Accès refusé au dossier ou au fichier de sortie"
+                        : "Impossible d'écrire le fichier de compilation final";
+                    return (new ExportResult(
+                        ExportOutcome.Failed,
+                        message,
+                        ex.ToString(),
+                        null,
+                        encoderToUse,
+                        stopwatch.Elapsed), false);
+                }
+            }
+
+            await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
+
+            if (job.AllowCpuFallback && encoderToUse != EncoderKind.Cpu && IsLikelyEncoderFailure(stderrTail))
+            {
+                string userError = ExportService.TranslateStderrToFrench(stderrTail, exitCode, ExportMode.Precise);
+                string technicalDetails = $"Commande : ffmpeg {commandLineText}{Environment.NewLine}Code de sortie : {exitCode}{Environment.NewLine}{stderrTail}";
+                _logger.Error($"Échec encodeur matériel compilation '{job.OutputPath}' (code {exitCode}) : {stderrTail}");
+                return (new ExportResult(
+                    ExportOutcome.Failed,
+                    userError,
+                    technicalDetails,
+                    null,
+                    encoderToUse,
+                    stopwatch.Elapsed), false);
+            }
+
+            _logger.Warn($"Échec compilation directe en une passe (code {exitCode}) : {stderrTail}. Passage en mode normalisé par segments (.mov).");
+            return (null, true);
+        }
+        catch (OperationCanceledException)
+        {
+            stopwatch.Stop();
+            await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
+            _logger.Info($"Compilation annulée : {job.OutputPath}");
+            return (new ExportResult(ExportOutcome.Cancelled, "Export annulé", null, null, encoderToUse, stopwatch.Elapsed), false);
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
+            _logger.Warn($"Erreur compilation directe ({ex.Message}). Passage en mode normalisé par segments (.mov).");
+            return (null, true);
+        }
+        finally
+        {
+            if (tempDir is not null)
+            {
+                TryDeleteDirectoryRecursive(tempDir);
+            }
+        }
+    }
+
+    private async Task<ExportResult> RunStagedReencodedAsync(
+        CompilationExportJob job,
+        IReadOnlySet<int>? forceScaleIndices,
+        EncoderKind encoderToUse,
+        IProgress<ExportProgress> progress,
+        CancellationToken ct)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        string partPath = ExportPlanner.GetTemporaryPartPath(job.OutputPath);
+        string tempDir = Path.Combine(Path.GetTempPath(), "VideoSplitter", $"compile_staged_{Guid.NewGuid():N}");
+        await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
+
+        try
+        {
+            Directory.CreateDirectory(tempDir);
+            (int targetW, int targetH, string fpsText, bool anyAudio) = FfmpegArgsBuilder.ComputeCompilationTargetSpec(job.Clips);
+
+            double totalWeightSec = 0.0;
+            for (int i = 0; i < job.Clips.Count; i++)
+            {
+                totalWeightSec += Math.Max(0.1, job.Clips[i].Duration.TotalSeconds);
+            }
+            totalWeightSec = Math.Max(0.1, totalWeightSec);
+
+            _logger.Info(
+                $"Démarrage compilation normalisée par segments (.mov) : {job.Clips.Count} plan(s), Cible={targetW}x{targetH}@{fpsText}fps, Audio={(anyAudio ? "oui" : "non")}, Encodeur={encoderToUse}");
+
+            var stagedChunks = new List<string>(job.Clips.Count);
+            string? preferredFpsSyncArg = "-fps_mode";
+            double completedSec = 0.0;
+            double totalVideoDurationSec = 0.0;
+
+            for (int i = 0; i < job.Clips.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                CompilationClip clip = job.Clips[i];
+                double clipWeight = Math.Max(0.1, clip.Duration.TotalSeconds);
+                double clipStartFraction = (completedSec / totalWeightSec) * 0.90;
+                double clipSpanFraction = (clipWeight / totalWeightSec) * 0.90;
+
+                string chunkPath = Path.Combine(tempDir, $"chunk_{i:D4}.mov");
+                bool forceScale = forceScaleIndices?.Contains(i) == true;
+
+                (bool ok, string? updatedFpsArg, int failCode, string failCmd, string failStderr) =
+                    await NormalizeSingleStagedChunkAsync(
+                        clip,
+                        job.JobId,
+                        targetW,
+                        targetH,
+                        fpsText,
+                        anyAudio,
+                        forceScale,
+                        encoderToUse,
+                        job.Crf,
+                        job.AllowCpuFallback,
+                        chunkPath,
+                        preferredFpsSyncArg,
+                        stopwatch,
+                        clipStartFraction,
+                        clipSpanFraction,
+                        progress,
+                        ct).ConfigureAwait(false);
+
+                preferredFpsSyncArg = updatedFpsArg;
+
+                if (!ok)
+                {
+                    stopwatch.Stop();
+                    string userError = ExportService.TranslateStderrToFrench(failStderr, failCode, ExportMode.Precise);
+                    string technicalDetails = $"Plan #{i + 1} ({Path.GetFileName(clip.Media.Path)}) : ffmpeg {failCmd}{Environment.NewLine}Code de sortie : {failCode}{Environment.NewLine}{failStderr}";
+                    _logger.Error($"Échec normalisation du plan #{i + 1} '{clip.Media.Path}' (code {failCode}) : {failStderr}");
+                    return new ExportResult(
+                        ExportOutcome.Failed,
+                        userError,
+                        technicalDetails,
+                        null,
+                        encoderToUse,
+                        stopwatch.Elapsed);
+                }
+
+                double chunkVideoDur = File.Exists(_ffprobePath)
+                    ? await ProbeVideoDurationAsync(chunkPath, 30.0, ct).ConfigureAwait(false)
+                    : 0.0;
+                if (chunkVideoDur <= 0.0)
+                {
+                    chunkVideoDur = Math.Max(0.05, clip.Duration.TotalSeconds);
+                }
+
+                if (anyAudio && File.Exists(_ffprobePath))
+                {
+                    double actualAudioDur = await ProbeAudioDurationAsync(chunkPath, ct).ConfigureAwait(false);
+                    if (actualAudioDur <= 0.01 || (chunkVideoDur > 0.40 && actualAudioDur < chunkVideoDur - 0.35))
+                    {
+                        _logger.Warn(
+                            $"Audio absent ou tronqué sur le segment normalisé #{i + 1} ({actualAudioDur:F2} s vs {chunkVideoDur:F2} s). Remplacement par du silence.");
+                        string fixedChunkPath = Path.Combine(tempDir, $"chunk_{i:D4}_sil.mov");
+                        List<string> silArgs = FfmpegArgsBuilder.BuildCompilationAudioSilentReplaceArgs(
+                            chunkPath,
+                            chunkVideoDur,
+                            fixedChunkPath);
+                        (int silCode, string silStderr) = await RunSimpleFfmpegAsync(silArgs, ct).ConfigureAwait(false);
+                        if (silCode == 0 && ExportService.TryGetNonEmptyFileLength(fixedChunkPath, out _))
+                        {
+                            File.Move(fixedChunkPath, chunkPath, overwrite: true);
+                        }
+                        else
+                        {
+                            _logger.Warn($"Remplacement audio silence échoué sur #{i + 1} : {silStderr}");
+                        }
+                    }
+                }
+
+                stagedChunks.Add(chunkPath);
+                totalVideoDurationSec += chunkVideoDur;
+                completedSec += clipWeight;
+                progress.Report(new ExportProgress(job.JobId, Math.Clamp((completedSec / totalWeightSec) * 0.90, 0.0, 0.90), stopwatch.Elapsed));
+            }
+
+            ct.ThrowIfCancellationRequested();
+
+            string listPath = Path.Combine(tempDir, "staged_concat.txt");
+            await WriteFfconcatPathsOnlyAsync(listPath, stagedChunks, ct).ConfigureAwait(false);
+
+            List<string> concatArgs = FfmpegArgsBuilder.BuildStagedMovConcatArgs(listPath, anyAudio, partPath);
+            string concatCmd = FormatCommandLine(concatArgs);
+            double totalConcatUs = Math.Max(1.0, totalVideoDurationSec * 1_000_000.0);
+
+            var concatProgress = new Progress<ExportProgress>(p =>
+            {
+                double combined = Math.Clamp(0.90 + (p.Fraction * 0.10), 0.90, 1.0);
+                progress.Report(new ExportProgress(job.JobId, combined, stopwatch.Elapsed));
+            });
+
+            (int exitCode, string stderrTail) = await RunFfmpegWithProgressAsync(
+                concatArgs,
+                job.JobId,
+                totalConcatUs,
+                belowNormalPriority: false,
+                stopwatch,
+                concatProgress,
+                ct).ConfigureAwait(false);
+
+            stopwatch.Stop();
+
+            if (exitCode == 0 && ExportService.TryGetNonEmptyFileLength(partPath, out long partSize))
+            {
+                try
+                {
+                    await MoveFileWithRetriesAsync(partPath, job.OutputPath, _logger).ConfigureAwait(false);
+                    progress.Report(new ExportProgress(job.JobId, 1.0, stopwatch.Elapsed));
+
+                    _logger.Info(
+                        $"Compilation normalisée réussie : {job.OutputPath} | Encodeur={encoderToUse} | Plans={job.Clips.Count} | Durée={stopwatch.Elapsed.TotalSeconds:F2} s | Taille={partSize} octets");
 
                     return new ExportResult(
                         ExportOutcome.Success,
@@ -458,14 +816,14 @@ internal sealed class CompilationExportRunner
             }
 
             await ExportService.DeleteFileWithRetriesAsync(partPath, _logger).ConfigureAwait(false);
-            string userError = ExportService.TranslateStderrToFrench(stderrTail, exitCode, ExportMode.Precise);
-            string technicalDetails = $"Commande : ffmpeg {commandLineText}{Environment.NewLine}Code de sortie : {exitCode}{Environment.NewLine}{stderrTail}";
-            _logger.Error($"Échec compilation '{job.OutputPath}' (code {exitCode}) : {stderrTail}");
+            string concatUserError = ExportService.TranslateStderrToFrench(stderrTail, exitCode, ExportMode.Precise);
+            string concatTechDetails = $"Commande : ffmpeg {concatCmd}{Environment.NewLine}Code de sortie : {exitCode}{Environment.NewLine}{stderrTail}";
+            _logger.Error($"Échec assemblage final compilation '{job.OutputPath}' (code {exitCode}) : {stderrTail}");
 
             return new ExportResult(
                 ExportOutcome.Failed,
-                userError,
-                technicalDetails,
+                concatUserError,
+                concatTechDetails,
                 null,
                 encoderToUse,
                 stopwatch.Elapsed);
@@ -492,11 +850,122 @@ internal sealed class CompilationExportRunner
         }
         finally
         {
-            if (tempDir is not null)
+            TryDeleteDirectoryRecursive(tempDir);
+        }
+    }
+
+    private async Task<(bool Ok, string? FpsSyncArg, int ExitCode, string CommandLine, string StderrTail)> NormalizeSingleStagedChunkAsync(
+        CompilationClip clip,
+        Guid jobId,
+        int targetW,
+        int targetH,
+        string fpsText,
+        bool outputHasAudio,
+        bool forceScale,
+        EncoderKind encoder,
+        int crf,
+        bool allowCpuFallback,
+        string chunkPath,
+        string? initialFpsSyncArg,
+        Stopwatch stopwatch,
+        double chunkStartFraction,
+        double chunkSpanFraction,
+        IProgress<ExportProgress> progress,
+        CancellationToken ct)
+    {
+        string? fpsSyncArg = initialFpsSyncArg;
+        double chunkDurationUs = Math.Max(1.0, clip.Duration.TotalSeconds * 1_000_000.0);
+        var chunkProgress = new Progress<ExportProgress>(p =>
+        {
+            double overall = Math.Clamp(chunkStartFraction + (p.Fraction * chunkSpanFraction), 0.0, 0.90);
+            progress.Report(new ExportProgress(jobId, overall, stopwatch.Elapsed));
+        });
+
+        async Task<(int ExitCode, string Cmd, string Stderr)> RunAttemptAsync(bool useClipAudio, bool ignoreInputErrors)
+        {
+            while (true)
             {
-                TryDeleteDirectoryRecursive(tempDir);
+                await ExportService.DeleteFileWithRetriesAsync(chunkPath, _logger).ConfigureAwait(false);
+                List<string> args = FfmpegArgsBuilder.BuildCompilationChunkNormalizeArgs(
+                    clip,
+                    targetW,
+                    targetH,
+                    fpsText,
+                    outputHasAudio,
+                    useClipAudio,
+                    forceScale,
+                    ignoreInputErrors,
+                    encoder,
+                    crf,
+                    chunkPath,
+                    fpsSyncArg);
+                string cmd = FormatCommandLine(args);
+
+                (int code, string stderr) = await RunFfmpegWithProgressAsync(
+                    args,
+                    jobId,
+                    chunkDurationUs,
+                    belowNormalPriority: encoder == EncoderKind.Cpu,
+                    stopwatch,
+                    chunkProgress,
+                    ct).ConfigureAwait(false);
+
+                if (code != 0 && !ct.IsCancellationRequested)
+                {
+                    if (fpsSyncArg == "-fps_mode" && IsFpsModeUnsupported(stderr))
+                    {
+                        fpsSyncArg = "-vsync";
+                        continue;
+                    }
+
+                    if (fpsSyncArg == "-vsync" && IsVsyncUnsupported(stderr))
+                    {
+                        fpsSyncArg = null;
+                        continue;
+                    }
+                }
+
+                return (code, cmd, stderr);
             }
         }
+
+        bool tryAudio = outputHasAudio && clip.Media.HasAudio;
+        (int exitCode, string cmdLine, string stderrTail) = await RunAttemptAsync(tryAudio, ignoreInputErrors: false).ConfigureAwait(false);
+
+        if (exitCode == 0 && ExportService.TryGetNonEmptyFileLength(chunkPath, out _))
+        {
+            return (true, fpsSyncArg, 0, cmdLine, stderrTail);
+        }
+
+        if (ct.IsCancellationRequested)
+        {
+            return (false, fpsSyncArg, exitCode, cmdLine, stderrTail);
+        }
+
+        if (allowCpuFallback && encoder != EncoderKind.Cpu && IsLikelyEncoderFailure(stderrTail))
+        {
+            return (false, fpsSyncArg, exitCode, cmdLine, stderrTail);
+        }
+
+        _logger.Warn($"Nouvelle tentative tolérante aux erreurs pour '{Path.GetFileName(clip.Media.Path)}' : {stderrTail}");
+        (exitCode, cmdLine, stderrTail) = await RunAttemptAsync(tryAudio, ignoreInputErrors: true).ConfigureAwait(false);
+
+        if (exitCode == 0 && ExportService.TryGetNonEmptyFileLength(chunkPath, out _))
+        {
+            return (true, fpsSyncArg, 0, cmdLine, stderrTail);
+        }
+
+        if (tryAudio && !ct.IsCancellationRequested)
+        {
+            _logger.Warn($"Nouvelle tentative sans la piste audio source pour '{Path.GetFileName(clip.Media.Path)}' (remplacement par silence) : {stderrTail}");
+            (exitCode, cmdLine, stderrTail) = await RunAttemptAsync(useClipAudio: false, ignoreInputErrors: true).ConfigureAwait(false);
+            if (exitCode == 0 && ExportService.TryGetNonEmptyFileLength(chunkPath, out _))
+            {
+                return (true, fpsSyncArg, 0, cmdLine, stderrTail);
+            }
+        }
+
+        return (false, fpsSyncArg, exitCode, cmdLine, stderrTail);
     }
 
     private async Task<Dictionary<string, ClipStreamSignature?>> ProbeDistinctClipsAsync(
@@ -986,8 +1455,9 @@ internal sealed class CompilationExportRunner
             BufferedCommandResult res = await Cli.Wrap(_ffprobePath)
                 .WithArguments([
                     "-v", "error",
+                    "-count_packets",
                     "-select_streams", "a:0",
-                    "-show_entries", "format=duration:stream=duration",
+                    "-show_entries", "format=duration:stream=duration,nb_read_packets",
                     "-of", "json",
                     chunkPath
                 ])
@@ -1003,15 +1473,24 @@ internal sealed class CompilationExportRunner
             using JsonDocument doc = JsonDocument.Parse(res.StandardOutput);
             JsonElement root = doc.RootElement;
 
-            if (root.TryGetProperty("streams", out JsonElement streams)
-                && streams.ValueKind == JsonValueKind.Array
-                && streams.GetArrayLength() > 0)
+            if (!root.TryGetProperty("streams", out JsonElement streams)
+                || streams.ValueKind != JsonValueKind.Array
+                || streams.GetArrayLength() == 0)
             {
-                double streamDur = ParsePositiveDoubleProperty(streams[0], "duration");
-                if (streamDur > 0.0)
-                {
-                    return streamDur;
-                }
+                return 0.0;
+            }
+
+            JsonElement stream = streams[0];
+            double readPackets = ParsePositiveDoubleProperty(stream, "nb_read_packets");
+            if (stream.TryGetProperty("nb_read_packets", out _) && readPackets <= 0.0)
+            {
+                return 0.0;
+            }
+
+            double streamDur = ParsePositiveDoubleProperty(stream, "duration");
+            if (streamDur > 0.0)
+            {
+                return streamDur;
             }
 
             if (root.TryGetProperty("format", out JsonElement format))
@@ -1049,6 +1528,130 @@ internal sealed class CompilationExportRunner
         }
 
         await File.WriteAllTextAsync(listPath, sb.ToString(), Utf8NoBom, ct).ConfigureAwait(false);
+    }
+
+    private static async Task WriteFfconcatPathsOnlyAsync(
+        string listPath,
+        IReadOnlyList<string> paths,
+        CancellationToken ct)
+    {
+        var sb = new StringBuilder(paths.Count * 80 + 24);
+        sb.AppendLine("ffconcat version 1.0");
+        for (int i = 0; i < paths.Count; i++)
+        {
+            string escapedPath = paths[i]
+                .Replace('\\', '/')
+                .Replace("'", "'\\''", StringComparison.Ordinal);
+            sb.Append("file '").Append(escapedPath).AppendLine("'");
+        }
+
+        await File.WriteAllTextAsync(listPath, sb.ToString(), Utf8NoBom, ct).ConfigureAwait(false);
+    }
+
+    private static (CompilationExportJob? SanitizedJob, ExportResult? Error) SanitizeJobClips(CompilationExportJob job)
+    {
+        var sanitizedClips = new List<CompilationClip>(job.Clips.Count);
+        for (int i = 0; i < job.Clips.Count; i++)
+        {
+            CompilationClip raw = job.Clips[i];
+            if (string.IsNullOrWhiteSpace(raw.Media.Path) || !File.Exists(raw.Media.Path))
+            {
+                string missingName = Path.GetFileName(raw.Media.Path);
+                return (null, new ExportResult(
+                    ExportOutcome.Failed,
+                    $"Fichier source introuvable : {missingName}",
+                    raw.Media.Path,
+                    null,
+                    null,
+                    TimeSpan.Zero));
+            }
+
+            TimeSpan start = raw.Start < TimeSpan.Zero ? TimeSpan.Zero : raw.Start;
+            TimeSpan end = raw.End;
+            if (raw.Media.Duration > TimeSpan.Zero && end > raw.Media.Duration)
+            {
+                end = raw.Media.Duration;
+            }
+
+            if (end - start < TimeSpan.FromMilliseconds(40))
+            {
+                continue;
+            }
+
+            sanitizedClips.Add(raw with { Start = start, End = end });
+        }
+
+        if (sanitizedClips.Count == 0)
+        {
+            return (null, new ExportResult(
+                ExportOutcome.Failed,
+                "Les segments sélectionnés sont trop courts ou hors de la durée de la vidéo.",
+                null,
+                null,
+                null,
+                TimeSpan.Zero));
+        }
+
+        return (job with { Clips = sanitizedClips }, null);
+    }
+
+    private static async Task MoveFileWithRetriesAsync(string partPath, string destinationPath, IAppLogger logger)
+    {
+        string? parentDir = Path.GetDirectoryName(destinationPath);
+        if (!string.IsNullOrWhiteSpace(parentDir))
+        {
+            Directory.CreateDirectory(parentDir);
+        }
+
+        const int maxAttempts = 10;
+        const int retryDelayMs = 150;
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
+        {
+            try
+            {
+                File.Move(partPath, destinationPath, overwrite: true);
+                return;
+            }
+            catch (IOException ex) when (attempt < maxAttempts - 1)
+            {
+                logger.Warn($"Nouvelle tentative de déplacement vers '{destinationPath}' ({attempt + 1}/{maxAttempts}) : {ex.Message}");
+                await Task.Delay(retryDelayMs, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (UnauthorizedAccessException ex) when (attempt < maxAttempts - 1)
+            {
+                logger.Warn($"Nouvelle tentative d'accès vers '{destinationPath}' ({attempt + 1}/{maxAttempts}) : {ex.Message}");
+                await Task.Delay(retryDelayMs, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static bool IsFilterScriptFlagUnsupported(string stderr)
+    {
+        return stderr.Contains("Unrecognized option '/filter_complex'", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("Option '/filter_complex' not found", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsFpsModeUnsupported(string stderr)
+    {
+        return stderr.Contains("Unrecognized option 'fps_mode'", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("Option 'fps_mode' not found", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsVsyncUnsupported(string stderr)
+    {
+        return stderr.Contains("Unrecognized option 'vsync'", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("Option 'vsync' not found", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsLikelyEncoderFailure(string stderr)
+    {
+        return stderr.Contains("h264_nvenc", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("h264_qsv", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("h264_amf", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("Cannot load", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("OpenEncodeSession", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("No capable devices found", StringComparison.OrdinalIgnoreCase)
+            || stderr.Contains("Error initializing output stream", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string? GetStringProperty(JsonElement element, string name)
