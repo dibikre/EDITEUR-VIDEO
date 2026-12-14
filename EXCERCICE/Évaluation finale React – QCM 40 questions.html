@@ -256,23 +256,41 @@ fix:"",lesson:"Provider le plus proche, sinon valeur par défaut."}
 
 // --- mélange des propositions ---
 function shuffle(a){a=a.slice();for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
-const questions=Q.map(q=>{const opts=shuffle([q.ok].concat(q.bad));return Object.assign({},q,{options:opts,correct:opts.indexOf(q.ok)});});
+function buildQuestions(){return Q.map(q=>{const opts=shuffle([q.ok].concat(q.bad));return Object.assign({},q,{options:opts,correct:opts.indexOf(q.ok)});});}
+let questions=buildQuestions();
 const N=questions.length;
-const answers=Array(N).fill(null);let validated=false,lastRight=0;
+const answers=Array(N).fill(null);let validated=true,lastRight=N;
 const $=id=>document.getElementById(id);
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 const L=j=>String.fromCharCode(65+j);
 const mount=$('questions');
-questions.forEach((q,i)=>{
-  const card=el('article','question');card.id='q'+(i+1);
-  const top=el('div','qtop');top.append(el('span','num','QUESTION '+String(i+1).padStart(2,'0')+' / '+N),el('span','cat',q.cat));
-  card.append(top,el('h3','',q.title));
-  const code=el('pre','code');code.textContent=q.code;card.append(code,el('div','qprompt','Quelle proposition est correcte ?'));
-  const opts=el('div','options');
-  q.options.forEach((o,j)=>{const lab=el('label','opt');const inp=el('input');inp.type='radio';inp.name='question'+i;inp.value=j;inp.setAttribute('aria-label','Réponse '+L(j));
-    inp.addEventListener('change',()=>{if(validated)return;answers[i]=j;progress();});lab.append(inp,el('span','',L(j)+'. '+o));opts.append(lab);});
-  card.append(opts);const ex=el('section','explain hidden');ex.id='ex'+i;card.append(ex);mount.append(card);
-});
+function renderQuestions(prefill=true){
+  mount.replaceChildren();
+  validated=!!prefill;
+  questions.forEach((q,i)=>{
+    answers[i]=prefill?q.correct:null;
+    const card=el('article','question');card.id='q'+(i+1);
+    const top=el('div','qtop');top.append(el('span','num','QUESTION '+String(i+1).padStart(2,'0')+' / '+N),el('span','cat',q.cat));
+    card.append(top,el('h3','',q.title));
+    const code=el('pre','code');code.textContent=q.code;card.append(code,el('div','qprompt','Quelle proposition est correcte ?'));
+    const opts=el('div','options');
+    q.options.forEach((o,j)=>{const lab=el('label','opt'+(prefill?' disabled':'')+(prefill&&j===q.correct?' correct':''));const inp=el('input');inp.type='radio';inp.name='question'+i;inp.value=j;inp.setAttribute('aria-label','Réponse '+L(j));
+      if(prefill){inp.disabled=true;if(j===q.correct)inp.checked=true;}
+      inp.addEventListener('change',()=>{if(validated)return;answers[i]=j;progress();});lab.append(inp,el('span','',L(j)+'. '+o));opts.append(lab);});
+    card.append(opts);
+    const ex=el('section','explain'+(prefill?'':' hidden'));ex.id='ex'+i;
+    if(prefill){
+      ex.append(el('div','status good','✓ Bonne réponse'),el('strong','','Réponse correcte : '+L(q.correct)+'. '+q.options[q.correct]),el('p','',q.reason),el('strong','','Pourquoi cette réponse ?'),el('p','',q.mech));
+      if(q.fix){ex.append(el('strong','','Code correct / alternative recommandée :'));const p=el('pre','code detailcode');p.textContent=q.fix;ex.append(p);}
+      if(q.lesson)ex.append(el('strong','','À retenir'),el('p','',q.lesson));
+    }
+    card.append(ex);mount.append(card);
+  });
+  $('submit').disabled=!!prefill;
+  $('submit').textContent=prefill?'Corrigé affiché':'Valider mes réponses';
+  $('helper').textContent=prefill?'Toutes les bonnes réponses sont cochées avec leur justification ci-dessous. Cliquez sur « Recommencer » pour vous entraîner.':'Répondez aux 40 questions. Les corrections seront visibles uniquement après la validation.';
+  progress();
+}
 function progress(){const n=answers.filter(v=>v!==null).length;$('progressText').textContent=n+' / '+N+' réponses';$('bar').style.width=100*n/N+'%';}
 function fmt(x){return String(x).replace('.',',');}
 function validate(){
@@ -311,6 +329,6 @@ $('copy').addEventListener('click',()=>{
 });
 $('reset').addEventListener('click',()=>$('askReset').classList.remove('hidden'));
 $('noReset').addEventListener('click',()=>$('askReset').classList.add('hidden'));
-$('yesReset').addEventListener('click',()=>location.reload());
-progress();
+$('yesReset').addEventListener('click',()=>{questions=buildQuestions();$('askReset').classList.add('hidden');$('results').classList.add('hidden');$('missing').classList.add('hidden');renderQuestions(false);window.scrollTo({top:0,behavior:'smooth'});});
+renderQuestions(true);
 </script></body></html>

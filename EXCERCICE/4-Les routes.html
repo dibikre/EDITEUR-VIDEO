@@ -717,12 +717,12 @@ const EASY = [
 
   function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
   let items, sel, submitted;
-  function setup() { items = Q.map(q => ({ q, opts: shuffle([q.ok].concat(q.bad)) })); sel = Array(Q.length).fill(null); submitted = false; }
+  function setup(prefill = true) { items = Q.map(q => ({ q, opts: shuffle([q.ok].concat(q.bad)) })); sel = prefill ? items.map(it => it.opts.indexOf(it.q.ok)) : Array(Q.length).fill(null); submitted = !!prefill; }
   function render() {
     $('#questions').innerHTML = items.map((it, i) => '<article class="q" id="q' + i + '"><div class="qt">' + (i + 1) + '. ' + esc(it.q.t) + '<span class="part">' + it.q.p + '</span></div>' + (it.q.code ? '<div class="qcode" data-i="' + i + '"></div>' : '') + '<div role="radiogroup" aria-label="Question ' + (i + 1) + '">' + it.opts.map((o, j) => '<label class="o' + (submitted ? (o === it.q.ok ? ' right' : (sel[i] === j ? ' wrong' : '')) : '') + '"><input type="radio" name="q' + i + '" value="' + j + '"' + (sel[i] === j ? ' checked' : '') + (submitted ? ' disabled' : '') + '>' + String.fromCharCode(65 + j) + '. ' + esc(o) + '</label>').join('') + '</div><div id="fb' + i + '"></div></article>').join('');
     $$('.qcode').forEach(d => d.appendChild(codeBlock(items[+d.dataset.i].q.code, '')));
     $$('#questions input').forEach(inp => inp.addEventListener('change', () => { const i = +inp.name.slice(1); sel[i] = +inp.value; progress(); }));
-    if (submitted) items.forEach((it, i) => { const ok = it.opts[sel[i]] === it.q.ok; $('#fb' + i).innerHTML = '<div class="fbk ' + (ok ? 'correct' : 'incorrect') + '"><strong>' + (ok ? '✓ Bonne réponse' : '✗ Réponse incorrecte') + '</strong><p class="easy">💡 <b>En clair :</b> ' + esc(EASY[Q.indexOf(it.q)]) + '</p><p><b>Votre réponse :</b> ' + esc(it.opts[sel[i]]) + '</p><p><b>Bonne réponse :</b> ' + esc(it.q.ok) + '</p><p><b>Explication :</b> ' + esc(it.q.why) + '</p><p><b>Règle à retenir :</b> ' + esc(it.q.rule) + '</p></div>'; });
+    if (submitted) items.forEach((it, i) => { const ok = it.opts[sel[i]] === it.q.ok; $('#fb' + i).innerHTML = '<div class="fbk ' + (ok ? 'correct' : 'incorrect') + '"><strong>' + (ok ? '✓ Bonne réponse' : '✗ Réponse incorrecte') + '</strong><p class="easy"><b>En clair :</b> ' + esc(EASY[Q.indexOf(it.q)]) + '</p><p><b>Votre réponse :</b> ' + esc(it.opts[sel[i]]) + '</p><p><b>Bonne réponse :</b> ' + esc(it.q.ok) + '</p><p><b>Pourquoi cette réponse :</b> ' + esc(it.q.why) + '</p><p><b>Règle à retenir :</b> ' + esc(it.q.rule) + '</p></div>'; });
     progress();
   }
   function progress() { const n = sel.filter(v => v !== null).length; $('#qStatus').textContent = n + ' question' + (n > 1 ? 's' : '') + ' sur ' + Q.length + ' traitée' + (n > 1 ? 's' : '') + '.'; $('#qBar').style.width = (100 * n / Q.length) + '%'; $('#qSubmit').disabled = submitted; }
@@ -740,8 +740,8 @@ const EASY = [
     $('#results').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   $('#qSubmit').onclick = grade;
-  $('#qRestart').onclick = () => { setup(); $('#results').classList.add('hidden'); $('#results').innerHTML = ''; $('#qMsg').classList.add('hidden'); render(); $('#quiz').scrollIntoView({ behavior: 'smooth' }); };
-  setup(); render();
+  $('#qRestart').onclick = () => { setup(false); $('#results').classList.add('hidden'); $('#results').innerHTML = ''; $('#qMsg').classList.add('hidden'); render(); $('#quiz').scrollIntoView({ behavior: 'smooth' }); };
+  setup(true); render();
   window.__quiz = { get items() { return items; }, select(i, j) { sel[i] = j; }, grade, render };
 })();
 })();
