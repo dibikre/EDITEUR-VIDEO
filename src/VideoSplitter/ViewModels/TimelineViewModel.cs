@@ -55,7 +55,7 @@ public sealed partial class TimelineViewModel : ObservableObject
 
     partial void OnIsFitToWindowChanged(bool value)
     {
-        if (value && IsRangeZoomActive)
+        if (value)
         {
             IsRangeZoomActive = false;
             RangeZoomCleared?.Invoke(this, EventArgs.Empty);

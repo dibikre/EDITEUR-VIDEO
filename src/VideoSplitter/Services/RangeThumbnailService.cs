@@ -14,6 +14,7 @@ public interface IRangeThumbnailProvider : IThumbnailProvider
     double RangeStartSeconds { get; }
     double RangeEndSeconds { get; }
     bool ContainsTime(double seconds);
+    bool ContainsRange(double startSeconds, double endSeconds);
 }
 
 public interface IRangeThumbnailService
@@ -30,8 +31,8 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
 {
     private const int ThumbWidth = 200;
     private const int GridColumns = 8;
-    private const int MinTileCount = 10;
-    private const int MaxTileCount = 32;
+    private const int MinTileCount = 24;
+    private const int MaxTileCount = 48;
 
     private readonly IAppLogger _logger;
     private readonly string _ffmpegPath;
@@ -65,12 +66,16 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         int thumbHeight = Math.Max(2, rawHeight % 2 == 0 ? rawHeight : rawHeight + 1);
 
         double approxTileWidth = 80.0 * ThumbWidth / thumbHeight;
-        int tileCount = Math.Clamp(
-            (int)Math.Ceiling(Math.Max(400.0, viewportWidth) / Math.Max(20.0, approxTileWidth)) + 2,
+        double fps = media.Fps > 0 && double.IsFinite(media.Fps) ? media.Fps : 30.0;
+        double minFrameInterval = Math.Max(0.01, 1.0 / fps);
+        int maxPossibleFrames = Math.Max(1, (int)Math.Ceiling(span / minFrameInterval));
+        int desiredTiles = Math.Clamp(
+            (int)Math.Ceiling(Math.Max(400.0, viewportWidth) / Math.Max(20.0, approxTileWidth)) * 3 + 4,
             MinTileCount,
             MaxTileCount);
+        int tileCount = Math.Min(desiredTiles, maxPossibleFrames);
 
-        double intervalSeconds = span / tileCount;
+        double intervalSeconds = Math.Max(minFrameInterval, span / Math.Max(1, tileCount));
         int cols = Math.Min(GridColumns, tileCount);
         int rows = Math.Max(1, (int)Math.Ceiling(tileCount / (double)cols));
         int maxCells = cols * rows;
@@ -93,13 +98,17 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                     return;
                 }
 
+                if (!TryParseShowInfoPtsTime(line, out double relPts))
+                {
+                    return;
+                }
+
                 int count = Interlocked.Increment(ref decodedCount);
                 if (count > maxCells)
                 {
                     return;
                 }
 
-                double relPts = TryParseShowInfoPtsTime(line);
                 double absTime = Math.Clamp(clampedStart + relPts, clampedStart, totalSec);
                 if (frameTimestamps.Count > 0 && absTime < frameTimestamps[^1])
                 {
@@ -217,12 +226,13 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         return args.ToArray();
     }
 
-    private static double TryParseShowInfoPtsTime(string line)
+    private static bool TryParseShowInfoPtsTime(string line, out double ptsTime)
     {
+        ptsTime = 0.0;
         int ptsIdx = line.IndexOf("pts_time:", StringComparison.Ordinal);
         if (ptsIdx < 0)
         {
-            return 0.0;
+            return false;
         }
 
         ReadOnlySpan<char> ptsSpan = line.AsSpan(ptsIdx + "pts_time:".Length).TrimStart();
@@ -232,11 +242,15 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
             ptsSpan = ptsSpan[..endIdx];
         }
 
-        return double.TryParse(ptsSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedPts)
+        if (double.TryParse(ptsSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedPts)
             && double.IsFinite(parsedPts)
-            && parsedPts >= -0.05
-            ? Math.Max(0.0, parsedPts)
-            : 0.0;
+            && parsedPts >= -0.05)
+        {
+            ptsTime = Math.Max(0.0, parsedPts);
+            return true;
+        }
+
+        return false;
     }
 
     private static void TryDeleteFile(string path)
@@ -283,6 +297,9 @@ public sealed class RangeThumbnailStrip : IRangeThumbnailProvider
 
     public bool ContainsTime(double seconds)
         => !_disposed && seconds >= RangeStartSeconds - 0.05 && seconds <= RangeEndSeconds + 0.05;
+
+    public bool ContainsRange(double startSeconds, double endSeconds)
+        => !_disposed && startSeconds >= RangeStartSeconds - 0.05 && endSeconds <= RangeEndSeconds + 0.05;
 
     public int IndexForTime(TimeSpan time)
     {

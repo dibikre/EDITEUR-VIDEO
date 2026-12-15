@@ -816,10 +816,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
                 return;
             }
 
-            if (seekTarget >= 0)
-            {
-                _mediaPlayer.Time = seekTarget;
-            }
+            _mediaPlayer.Time = seekTarget >= 0 ? seekTarget : 0;
 
             _mediaPlayer.SetPause(true);
             _mediaPlayer.Mute = targetMute;

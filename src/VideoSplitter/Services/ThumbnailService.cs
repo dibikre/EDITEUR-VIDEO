@@ -16,7 +16,7 @@ public sealed class ThumbnailService : IThumbnailService
     private const int GridRows = 10;
     private const int CellsPerSheet = GridColumns * GridRows;
     private const int MaxStderrLines = 20;
-    private const int CurrentMetaVersion = 3;
+    private const int CurrentMetaVersion = 4;
     private const double SkipFrameNoKeyThresholdSeconds = 1800.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -52,7 +52,13 @@ public sealed class ThumbnailService : IThumbnailService
     public SpriteSet ComputeLayout(MediaInfo media)
     {
         double durationSeconds = Math.Max(0.1, media.Duration.TotalSeconds);
-        double intervalSeconds = Math.Max(1.0, Math.Ceiling(durationSeconds / 600.0));
+        double intervalSeconds = durationSeconds switch
+        {
+            <= 60.0 => 0.2,
+            <= 150.0 => 0.25,
+            <= 300.0 => 0.5,
+            _ => Math.Max(1.0, Math.Ceiling(durationSeconds / 600.0))
+        };
 
         int rawHeight = media.Width > 0 && media.Height > 0
             ? (int)Math.Round(ThumbWidth * (double)media.Height / media.Width)
@@ -122,7 +128,7 @@ public sealed class ThumbnailService : IThumbnailService
 
             stopwatch.Stop();
             _logger.Info(
-                $"Vignettes generees en {stopwatch.Elapsed.TotalSeconds:F2} s ({finalLayout.SheetCount} feuille(s), {finalLayout.ValidFrameCount}/{finalLayout.Count} image(s), intervalle {finalLayout.IntervalSeconds:0} s) : {finalLayout.Directory}");
+                $"Vignettes generees en {stopwatch.Elapsed.TotalSeconds:F2} s ({finalLayout.SheetCount} feuille(s), {finalLayout.ValidFrameCount}/{finalLayout.Count} image(s), intervalle {finalLayout.IntervalSeconds:0.##} s) : {finalLayout.Directory}");
 
             return finalLayout;
         }
@@ -553,7 +559,7 @@ public sealed class ThumbnailService : IThumbnailService
             "-hide_banner",
             "-y",
             "-fflags",
-            useHwAccel ? "+discardcorrupt" : "+genpts+discardcorrupt",
+            "+genpts+discardcorrupt",
             "-err_detect",
             "ignore_err"
         };

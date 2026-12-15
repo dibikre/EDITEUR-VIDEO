@@ -158,7 +158,8 @@
                                       BoundaryDragPreview="OnTimelineBoundaryDragPreview"
                                       BoundaryDragCompleted="OnTimelineBoundaryDragCompleted"
                                       ViewportChanged="OnTimelineViewportChanged"
-                                      RangeZoomSelected="OnTimelineRangeZoomSelected" />
+                                      RangeZoomSelected="OnTimelineRangeZoomSelected"
+                                      RangeZoomCleared="OnTimelineRangeZoomCleared" />
         </Border>
 
         <!-- Barre de defilement horizontale synchronisee -->

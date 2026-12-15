@@ -39,7 +39,7 @@ public sealed class ThumbnailHoverPopup
 
     private Window? _hookedWindow;
     private Control? _hookedTarget;
-    private long _lastFormattedSeconds = -1;
+    private long _lastFormattedTenths = -1;
     private bool _lastUseHours;
     private bool _lastHasImage;
 
@@ -134,10 +134,10 @@ public sealed class ThumbnailHoverPopup
         }
 
         bool useHours = (totalDuration ?? time).TotalHours >= 1.0;
-        long totalSeconds = (long)Math.Floor(time.TotalSeconds);
-        if (totalSeconds != _lastFormattedSeconds || useHours != _lastUseHours)
+        long totalTenths = (long)Math.Floor(time.TotalSeconds * 10.0);
+        if (totalTenths != _lastFormattedTenths || useHours != _lastUseHours)
         {
-            _lastFormattedSeconds = totalSeconds;
+            _lastFormattedTenths = totalTenths;
             _lastUseHours = useHours;
             _timeTextBlock.Text = FormatTime(time, useHours);
         }
@@ -310,9 +310,20 @@ public sealed class ThumbnailHoverPopup
 
     private static string FormatTime(TimeSpan time, bool includeHours)
     {
-        int totalHours = (int)time.TotalHours;
-        return includeHours
-            ? $"{totalHours:D2}:{time.Minutes:D2}:{time.Seconds:D2}"
-            : $"{(int)time.TotalMinutes:D2}:{time.Seconds:D2}";
+        int totalTenths = Math.Max(0, (int)Math.Floor(time.TotalSeconds * 10.0));
+        int wholeSeconds = totalTenths / 10;
+        int tenthDigit = totalTenths % 10;
+
+        int hrs = wholeSeconds / 3600;
+        int mins = (wholeSeconds % 3600) / 60;
+        int secs = wholeSeconds % 60;
+
+        if (includeHours)
+        {
+            return $"{hrs:D2}:{mins:D2}:{secs:D2}.{tenthDigit}";
+        }
+
+        int totalMins = wholeSeconds / 60;
+        return $"{totalMins:D2}:{secs:D2}.{tenthDigit}";
     }
 }

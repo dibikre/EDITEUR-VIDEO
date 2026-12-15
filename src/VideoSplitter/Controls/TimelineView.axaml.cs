@@ -195,6 +195,11 @@ public partial class TimelineView : UserControl
         RangeZoomSelected?.Invoke(this, e);
     }
 
+    private void OnTimelineRangeZoomCleared(object? sender, EventArgs e)
+    {
+        RangeZoomCleared?.Invoke(this, EventArgs.Empty);
+    }
+
     private void OnScrollBarScroll(object? sender, ScrollEventArgs e)
     {
         if (_isSyncingScrollBar)

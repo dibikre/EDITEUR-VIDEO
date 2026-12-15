@@ -48,6 +48,7 @@ public sealed class TimelineControl : Control
 
     private readonly ThumbnailHoverPopup _hoverPopup = new();
     private readonly DispatcherTimer _edgeScrollTimer;
+    private readonly DispatcherTimer _rangeRefreshTimer;
     private readonly Dictionary<string, FormattedText> _labelCache = new(MaxFormattedTextCacheEntries);
     private readonly Dictionary<SegmentLabelKey, FormattedText> _segmentLabelCache = new(MaxFormattedTextCacheEntries);
 
@@ -127,6 +128,12 @@ public sealed class TimelineControl : Control
     private double _zoomAnimRangeStart;
     private double _zoomAnimRangeEnd;
     private double _zoomAnimProgress;
+
+    // Suivi du rafraichissement adaptatif des vignettes zoomees
+    private bool _hasRequestedRange;
+    private double _requestedRangeStart;
+    private double _requestedRangeEnd;
+    private double _requestedRangeInterval;
 
     public static readonly StyledProperty<TimeSpan> DurationProperty =
         AvaloniaProperty.Register<TimelineControl, TimeSpan>(nameof(Duration), TimeSpan.Zero);
@@ -320,6 +327,7 @@ public sealed class TimelineControl : Control
     public event EventHandler<(int Index, TimeSpan Time)>? BoundaryDragPreview;
     public event EventHandler<(int Index, TimeSpan Time, bool Cancelled)>? BoundaryDragCompleted;
     public event EventHandler<(double StartSeconds, double EndSeconds, double ViewportWidth)>? RangeZoomSelected;
+    public event EventHandler? RangeZoomCleared;
 
     public TimelineControl()
     {
@@ -331,6 +339,12 @@ public sealed class TimelineControl : Control
             Interval = TimeSpan.FromMilliseconds(30)
         };
         _edgeScrollTimer.Tick += OnEdgeScrollTick;
+
+        _rangeRefreshTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(160)
+        };
+        _rangeRefreshTimer.Tick += OnRangeRefreshTick;
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -361,6 +375,7 @@ public sealed class TimelineControl : Control
         base.OnDetachedFromVisualTree(e);
         _isAttached = false;
         _edgeScrollTimer.Stop();
+        _rangeRefreshTimer.Stop();
         _hoverPopup.Hide();
         CancelZoomAnimation();
         UnsubscribeRendering();
@@ -379,6 +394,7 @@ public sealed class TimelineControl : Control
         }
 
         ScheduleRender();
+        ScheduleRangeThumbnailRefresh();
     }
 
     private void HandleViewportPropertyChanged()
@@ -391,6 +407,7 @@ public sealed class TimelineControl : Control
         CancelZoomAnimation();
         ClampViewportProps();
         ScheduleRender();
+        ScheduleRangeThumbnailRefresh();
         ViewportChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -401,6 +418,7 @@ public sealed class TimelineControl : Control
             CancelZoomAnimation();
             SyncViewportToSize(Bounds.Width);
             ScheduleRender();
+            ScheduleRangeThumbnailRefresh();
         }
     }
 
@@ -422,6 +440,8 @@ public sealed class TimelineControl : Control
     private void HandleDurationChanged()
     {
         CancelZoomAnimation();
+        _rangeRefreshTimer.Stop();
+        _hasRequestedRange = false;
         _followSuspendedUntilTick = 0;
         ReanchorPlayhead(Math.Clamp(Position.TotalSeconds, 0.0, GetTotalSeconds()));
         SyncViewportToSize(Bounds.Width);
@@ -509,6 +529,7 @@ public sealed class TimelineControl : Control
                 if (Math.Abs(pagedOffset - offset) > 0.0001)
                 {
                     SetViewportValues(PixelsPerSecond, pagedOffset, IsFitToWindow);
+                    ScheduleRangeThumbnailRefresh();
                     ViewportChanged?.Invoke(this, EventArgs.Empty);
                 }
             }
@@ -615,6 +636,7 @@ public sealed class TimelineControl : Control
         NotifyUserNavigated();
         SetViewportValues(newPps, newOffset, isFit: isFit);
         ScheduleRender();
+        ScheduleRangeThumbnailRefresh();
         ViewportChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -653,7 +675,23 @@ public sealed class TimelineControl : Control
         SetViewportValues(currentPps, startViewStart, isFit: false);
         SetCurrentValue(IsRangeZoomActiveProperty, true);
         ViewportChanged?.Invoke(this, EventArgs.Empty);
-        RangeZoomSelected?.Invoke(this, (t1, t2, width));
+
+        double viewSpan = Math.Max(0.1, targetViewEnd - targetViewStart);
+        double pad = viewSpan * 0.25;
+        double reqStart = Math.Clamp(targetViewStart - pad, 0.0, totalSeconds);
+        double reqEnd = Math.Clamp(targetViewEnd + pad, Math.Min(totalSeconds, reqStart + 0.1), totalSeconds);
+        double tileDuration = GetFilmstripTileWidth() / targetPps;
+        double desiredInterval = Math.Max(0.03, Math.Min(tileDuration * 0.45, viewSpan / 36.0));
+        double baseInterval = Thumbnails?.Layout.IntervalSeconds ?? double.PositiveInfinity;
+        if (desiredInterval < baseInterval * 0.85)
+        {
+            _rangeRefreshTimer.Stop();
+            _hasRequestedRange = true;
+            _requestedRangeStart = reqStart;
+            _requestedRangeEnd = reqEnd;
+            _requestedRangeInterval = desiredInterval;
+            RangeZoomSelected?.Invoke(this, (reqStart, reqEnd, width));
+        }
 
         StartZoomStretchAnimation(startViewStart, startViewEnd, targetViewStart, targetViewEnd, t1, t2);
     }
@@ -1054,10 +1092,7 @@ public sealed class TimelineControl : Control
     {
         IThumbnailProvider? provider = Thumbnails;
         IRangeThumbnailProvider? rangeProvider = RangeThumbnails;
-        IThumbnailProvider? layoutSource = provider ?? rangeProvider;
-        double tileWidth = layoutSource is not null && layoutSource.Layout.ThumbHeight > 0
-            ? FilmstripHeight * layoutSource.Layout.ThumbWidth / layoutSource.Layout.ThumbHeight
-            : FilmstripHeight * (16.0 / 9.0);
+        double tileWidth = GetFilmstripTileWidth();
 
         if (tileWidth <= 1.0)
         {
@@ -1086,8 +1121,14 @@ public sealed class TimelineControl : Control
                     break;
                 }
 
-                double xCenter = x + (tileWidth / 2.0);
-                double timeSec = Math.Clamp((xCenter / pps) + offsetSeconds, 0.0, totalSeconds);
+                // Echantillonner exactement au bord gauche de la tuile (x) pour un alignement 1:1 avec la regle et la tete de lecture.
+                double rawTimeSec = (x / pps) + offsetSeconds;
+                if (rawTimeSec >= totalSeconds)
+                {
+                    break;
+                }
+
+                double timeSec = Math.Clamp(rawTimeSec, 0.0, totalSeconds);
                 TimeSpan tileTime = TimeSpan.FromSeconds(timeSec);
                 var tileRect = new Rect(x, FilmstripTop, tileWidth, FilmstripHeight);
 
@@ -1373,6 +1414,7 @@ public sealed class TimelineControl : Control
             NotifyUserNavigated();
             SetViewportValues(PixelsPerSecond, newOffset, IsFitToWindow);
             ScheduleRender();
+            ScheduleRangeThumbnailRefresh();
             ViewportChanged?.Invoke(this, EventArgs.Empty);
         }
 
@@ -1901,6 +1943,7 @@ public sealed class TimelineControl : Control
         {
             NotifyUserNavigated();
             SetViewportValues(PixelsPerSecond, newOffset, IsFitToWindow);
+            ScheduleRangeThumbnailRefresh();
             ViewportChanged?.Invoke(this, EventArgs.Empty);
         }
 
@@ -1954,6 +1997,91 @@ public sealed class TimelineControl : Control
             ? rp!.GetThumbnail(time) ?? baseProvider?.GetThumbnail(time)
             : baseProvider?.GetThumbnail(time);
         _hoverPopup.Update(this, mousePosition, time, image, Duration);
+    }
+
+    private double GetFilmstripTileWidth()
+    {
+        IThumbnailProvider? layoutSource = Thumbnails ?? (IThumbnailProvider?)RangeThumbnails;
+        return layoutSource is not null && layoutSource.Layout.ThumbHeight > 0
+            ? FilmstripHeight * layoutSource.Layout.ThumbWidth / layoutSource.Layout.ThumbHeight
+            : FilmstripHeight * (16.0 / 9.0);
+    }
+
+    private void ScheduleRangeThumbnailRefresh()
+    {
+        if (!_isAttached || Duration <= TimeSpan.Zero || Bounds.Width <= 0 || PixelsPerSecond <= 0)
+        {
+            return;
+        }
+
+        _rangeRefreshTimer.Stop();
+        _rangeRefreshTimer.Start();
+    }
+
+    private void OnRangeRefreshTick(object? sender, EventArgs e)
+    {
+        _rangeRefreshTimer.Stop();
+
+        double totalSeconds = GetTotalSeconds();
+        double width = Bounds.Width;
+        double pps = PixelsPerSecond;
+        if (!_isAttached || totalSeconds <= 0 || width <= 0 || pps <= 0 || _isZoomAnimating)
+        {
+            return;
+        }
+
+        if (IsFitToWindow)
+        {
+            if (_hasRequestedRange || IsRangeZoomActive || RangeThumbnails is not null)
+            {
+                _hasRequestedRange = false;
+                if (IsRangeZoomActive)
+                {
+                    SetCurrentValue(IsRangeZoomActiveProperty, false);
+                }
+
+                RangeZoomCleared?.Invoke(this, EventArgs.Empty);
+            }
+
+            return;
+        }
+
+        double viewStart = Math.Clamp(ScrollOffsetSeconds, 0.0, totalSeconds);
+        double viewSpan = width / pps;
+        double viewEnd = Math.Clamp(viewStart + viewSpan, viewStart, totalSeconds);
+        double tileDuration = GetFilmstripTileWidth() / pps;
+        double desiredInterval = Math.Max(0.03, Math.Min(tileDuration * 0.45, viewSpan / 36.0));
+        double baseInterval = Thumbnails?.Layout.IntervalSeconds ?? double.PositiveInfinity;
+
+        if (desiredInterval >= baseInterval * 0.85)
+        {
+            return;
+        }
+
+        if (RangeThumbnails is { IsReady: true } rp
+            && rp.ContainsRange(viewStart, viewEnd)
+            && rp.Layout.IntervalSeconds <= desiredInterval * 1.4)
+        {
+            return;
+        }
+
+        if (_hasRequestedRange
+            && viewStart >= _requestedRangeStart - 0.05
+            && viewEnd <= _requestedRangeEnd + 0.05
+            && _requestedRangeInterval <= desiredInterval * 1.4)
+        {
+            return;
+        }
+
+        double pad = viewSpan * 0.25;
+        double reqStart = Math.Clamp(viewStart - pad, 0.0, totalSeconds);
+        double reqEnd = Math.Clamp(viewEnd + pad, Math.Min(totalSeconds, reqStart + 0.1), totalSeconds);
+
+        _hasRequestedRange = true;
+        _requestedRangeStart = reqStart;
+        _requestedRangeEnd = reqEnd;
+        _requestedRangeInterval = desiredInterval;
+        RangeZoomSelected?.Invoke(this, (reqStart, reqEnd, width));
     }
 
     private static double ChooseMajorStep(double pps)
