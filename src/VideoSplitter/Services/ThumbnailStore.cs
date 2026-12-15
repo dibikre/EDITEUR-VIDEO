@@ -311,8 +311,64 @@ public sealed class ThumbnailStore : IThumbnailProvider
             return 0;
         }
 
-        int rawIndex = (int)Math.Floor(time.TotalSeconds / layout.IntervalSeconds);
+        double targetSeconds = Math.Max(0.0, time.TotalSeconds);
+        if (layout.FrameTimestamps is { Count: > 0 } timestamps)
+        {
+            int validLimit = Math.Min(GetValidLimit(layout), timestamps.Count);
+            if (validLimit > 0)
+            {
+                return FindNearestFrameIndex(timestamps, validLimit, targetSeconds);
+            }
+        }
+
+        int rawIndex = (int)Math.Round(targetSeconds / layout.IntervalSeconds, MidpointRounding.AwayFromZero);
         return Math.Clamp(rawIndex, 0, layout.Count - 1);
+    }
+
+    internal static int FindNearestFrameIndex(IReadOnlyList<double> timestamps, int count, double targetSeconds)
+    {
+        if (count <= 1)
+        {
+            return 0;
+        }
+
+        if (targetSeconds <= timestamps[0])
+        {
+            return 0;
+        }
+
+        int last = count - 1;
+        if (targetSeconds >= timestamps[last])
+        {
+            return last;
+        }
+
+        int lo = 0;
+        int hi = last;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            double midVal = timestamps[mid];
+            if (midVal < targetSeconds)
+            {
+                lo = mid + 1;
+            }
+            else if (midVal > targetSeconds)
+            {
+                hi = mid - 1;
+            }
+            else
+            {
+                return mid;
+            }
+        }
+
+        // lo > hi : timestamps[hi] < targetSeconds < timestamps[lo]
+        int upper = Math.Clamp(lo, 0, last);
+        int lower = Math.Clamp(hi, 0, last);
+        return Math.Abs(targetSeconds - timestamps[lower]) <= Math.Abs(timestamps[upper] - targetSeconds)
+            ? lower
+            : upper;
     }
 
     public IImage? GetThumbnail(TimeSpan time)

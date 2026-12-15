@@ -16,7 +16,8 @@ public sealed class ThumbnailService : IThumbnailService
     private const int GridRows = 10;
     private const int CellsPerSheet = GridColumns * GridRows;
     private const int MaxStderrLines = 20;
-    private const int CurrentMetaVersion = 2;
+    private const int CurrentMetaVersion = 3;
+    private const double SkipFrameNoKeyThresholdSeconds = 1800.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -30,6 +31,8 @@ public sealed class ThumbnailService : IThumbnailService
         int DecodedFrames,
         int NonBlackFrames,
         int TrailingBlackFrames,
+        double LastPtsSeconds,
+        IReadOnlyList<double> FrameTimestamps,
         string StderrTail);
 
     private readonly ICacheService _cacheService;
@@ -108,8 +111,10 @@ public sealed class ThumbnailService : IThumbnailService
             int validFrames = stats.DecodedFrames > 0 ? stats.DecodedFrames : layout.Count;
             SpriteSet finalLayout = layout with
             {
+                Count = validFrames,
                 SheetCount = stats.SheetsProduced,
-                ValidFrameCount = validFrames
+                ValidFrameCount = validFrames,
+                FrameTimestamps = stats.FrameTimestamps.Count > 0 ? stats.FrameTimestamps : null
             };
 
             await WriteMetadataAsync(media, finalLayout, ct).ConfigureAwait(false);
@@ -155,7 +160,9 @@ public sealed class ThumbnailService : IThumbnailService
                 || meta.Cols <= 0
                 || meta.Rows <= 0
                 || meta.ThumbWidth != expectedLayout.ThumbWidth
-                || meta.ThumbHeight != expectedLayout.ThumbHeight)
+                || meta.ThumbHeight != expectedLayout.ThumbHeight
+                || meta.FrameTimestamps is null
+                || meta.FrameTimestamps.Count == 0)
             {
                 return false;
             }
@@ -185,7 +192,8 @@ public sealed class ThumbnailService : IThumbnailService
                 Rows: meta.Rows,
                 Count: meta.Count,
                 SheetCount: expectedSheets,
-                ValidFrameCount: validFrames);
+                ValidFrameCount: validFrames,
+                FrameTimestamps: meta.FrameTimestamps);
             return true;
         }
         catch (Exception ex)
@@ -204,10 +212,11 @@ public sealed class ThumbnailService : IThumbnailService
     {
         SheetsReset?.Invoke(this, new ThumbnailSheetsResetEventArgs(layout.Directory));
 
+        bool usedNoKey = media.Duration.TotalSeconds > SkipFrameNoKeyThresholdSeconds;
         FfmpegPassStats pass1 = await RunFfmpegPassAsync(
             media, layout, useHwAccel: true, lowPriority, progress, ct).ConfigureAwait(false);
 
-        if (IsPass1Acceptable(pass1, layout, out string reason))
+        if (IsPass1Acceptable(pass1, media, layout, usedNoKey, out string reason))
         {
             return pass1;
         }
@@ -230,7 +239,12 @@ public sealed class ThumbnailService : IThumbnailService
         return pass2;
     }
 
-    private static bool IsPass1Acceptable(FfmpegPassStats pass, SpriteSet layout, out string reason)
+    private static bool IsPass1Acceptable(
+        FfmpegPassStats pass,
+        MediaInfo media,
+        SpriteSet layout,
+        bool usedNoKey,
+        out string reason)
     {
         if (pass.ExitCode != 0 || pass.SheetsProduced == 0)
         {
@@ -238,16 +252,30 @@ public sealed class ThumbnailService : IThumbnailService
             return false;
         }
 
-        if (pass.SheetsProduced < layout.SheetCount)
+        if (usedNoKey)
         {
-            reason = $"feuilles incompletes ({pass.SheetsProduced}/{layout.SheetCount})";
-            return false;
+            double expectedCoverage = Math.Max(0.0, media.Duration.TotalSeconds - Math.Max(30.0, layout.IntervalSeconds * 4.0));
+            if (pass.DecodedFrames > 0
+                && pass.DecodedFrames < Math.Max(1, layout.Count - 2)
+                && pass.LastPtsSeconds < expectedCoverage)
+            {
+                reason = $"couverture keyframes incomplete ({pass.LastPtsSeconds:F1}s/{media.Duration.TotalSeconds:F1}s)";
+                return false;
+            }
         }
-
-        if (pass.DecodedFrames > 0 && pass.DecodedFrames < Math.Max(1, layout.Count - 2))
+        else
         {
-            reason = $"images decodees incompletes ({pass.DecodedFrames}/{layout.Count})";
-            return false;
+            if (pass.SheetsProduced < layout.SheetCount)
+            {
+                reason = $"feuilles incompletes ({pass.SheetsProduced}/{layout.SheetCount})";
+                return false;
+            }
+
+            if (pass.DecodedFrames > 0 && pass.DecodedFrames < Math.Max(1, layout.Count - 2))
+            {
+                reason = $"images decodees incompletes ({pass.DecodedFrames}/{layout.Count})";
+                return false;
+            }
         }
 
         if (pass.NonBlackFrames > 0
@@ -281,6 +309,8 @@ public sealed class ThumbnailService : IThumbnailService
         int decodedFrames = 0;
         int nonBlackFrames = 0;
         int trailingBlackFrames = 0;
+        double lastPtsSeconds = 0.0;
+        var frameTimestamps = new List<double>(layout.Count + 8);
 
         int emittedSheets = 0;
         using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -341,6 +371,15 @@ public sealed class ThumbnailService : IThumbnailService
                 if (TryParseShowInfoFrame(line, out double ptsTime, out bool isSolidBlack))
                 {
                     int currentCount = Interlocked.Increment(ref decodedFrames);
+                    double normalizedPts = Math.Clamp(ptsTime, 0.0, totalSeconds);
+                    if (frameTimestamps.Count > 0 && normalizedPts < frameTimestamps[^1])
+                    {
+                        normalizedPts = frameTimestamps[^1];
+                    }
+
+                    frameTimestamps.Add(normalizedPts);
+                    lastPtsSeconds = normalizedPts;
+
                     if (isSolidBlack)
                     {
                         Interlocked.Increment(ref trailingBlackFrames);
@@ -439,6 +478,8 @@ public sealed class ThumbnailService : IThumbnailService
             DecodedFrames: Volatile.Read(ref decodedFrames),
             NonBlackFrames: Volatile.Read(ref nonBlackFrames),
             TrailingBlackFrames: Volatile.Read(ref trailingBlackFrames),
+            LastPtsSeconds: lastPtsSeconds,
+            FrameTimestamps: frameTimestamps,
             StderrTail: stderrTail);
     }
 
@@ -465,9 +506,9 @@ public sealed class ThumbnailService : IThumbnailService
 
             if (double.TryParse(ptsSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedPts)
                 && double.IsFinite(parsedPts)
-                && parsedPts >= 0)
+                && parsedPts >= -0.05)
             {
-                ptsTime = parsedPts;
+                ptsTime = Math.Max(0.0, parsedPts);
             }
         }
 
@@ -517,7 +558,7 @@ public sealed class ThumbnailService : IThumbnailService
             "ignore_err"
         };
 
-        if (media.Duration.TotalSeconds > 600.0)
+        if (media.Duration.TotalSeconds > SkipFrameNoKeyThresholdSeconds)
         {
             args.Add("-skip_frame");
             args.Add("nokey");
@@ -540,7 +581,8 @@ public sealed class ThumbnailService : IThumbnailService
             args.Add("2");
         }
 
-        string intervalText = ((int)layout.IntervalSeconds).ToString(CultureInfo.InvariantCulture);
+        string intervalExpr = layout.IntervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
+        string selectExpr = $"if(isnan(t)\\,0\\,if(gte(t\\,-0.05)*gte(max(0\\,floor((t+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor((t+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
         string outputPattern = Path.Combine(layout.Directory, "sprite_%03d.jpg");
 
         args.Add("-i");
@@ -549,7 +591,7 @@ public sealed class ThumbnailService : IThumbnailService
         args.Add("-sn");
         args.Add("-dn");
         args.Add("-vf");
-        args.Add($"fps=1/{intervalText},scale=160:-2,showinfo,tile=10x10:color=0x22262E");
+        args.Add($"select='{selectExpr}',scale=160:-2,showinfo,tile=10x10:color=0x22262E");
         args.Add("-q:v");
         args.Add("5");
         args.Add("-start_number");
@@ -582,7 +624,8 @@ public sealed class ThumbnailService : IThumbnailService
             SheetCount = layout.SheetCount,
             ValidFrameCount = layout.ValidFrameCount > 0 ? layout.ValidFrameCount : layout.Count,
             Duration = media.Duration.TotalSeconds,
-            Complete = true
+            Complete = true,
+            FrameTimestamps = layout.FrameTimestamps?.ToList()
         };
 
         string metaPath = Path.Combine(layout.Directory, "meta.json");

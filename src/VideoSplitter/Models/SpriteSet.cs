@@ -11,7 +11,8 @@ public sealed record SpriteSet(
     int Rows,
     int Count,
     int SheetCount,
-    int ValidFrameCount = 0);
+    int ValidFrameCount = 0,
+    IReadOnlyList<double>? FrameTimestamps = null);
 
 public sealed class SpriteMetaJson
 {
@@ -47,4 +48,7 @@ public sealed class SpriteMetaJson
 
     [JsonPropertyName("complete")]
     public bool Complete { get; set; }
+
+    [JsonPropertyName("frameTimestamps")]
+    public List<double>? FrameTimestamps { get; set; }
 }

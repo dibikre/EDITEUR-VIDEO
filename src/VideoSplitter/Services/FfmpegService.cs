@@ -547,15 +547,28 @@ public sealed class FfmpegService : IFfmpegService
 
         double durationSeconds = 0;
         double startTimeSeconds = 0;
+        string? formatName = null;
         if (root.TryGetProperty("format", out JsonElement formatElement))
         {
             durationSeconds = ParsePositiveDouble(GetString(formatElement, "duration"));
             startTimeSeconds = ParseFiniteDoubleOrDefault(GetString(formatElement, "start_time"));
+            formatName = GetString(formatElement, "format_name");
         }
 
+        double streamDurationSeconds = ParsePositiveDouble(GetString(vs, "duration"));
         if (durationSeconds <= 0)
         {
-            durationSeconds = ParsePositiveDouble(GetString(vs, "duration"));
+            durationSeconds = streamDurationSeconds;
+        }
+        else if (startTimeSeconds > 0
+            && streamDurationSeconds <= 0
+            && durationSeconds > startTimeSeconds
+            && !string.IsNullOrEmpty(formatName)
+            && (formatName.Contains("matroska", StringComparison.OrdinalIgnoreCase)
+                || formatName.Contains("webm", StringComparison.OrdinalIgnoreCase)))
+        {
+            // Dans Matroska/WebM, ffprobe rapporte parfois format.duration = start_time + duree reelle.
+            durationSeconds -= startTimeSeconds;
         }
 
         if (durationSeconds <= 0)

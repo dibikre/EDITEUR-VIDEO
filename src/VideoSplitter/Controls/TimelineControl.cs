@@ -1095,10 +1095,13 @@ public sealed class TimelineControl : Control
                 Rect sourceRect = default;
                 bool hasTile = false;
 
-                if (rangeProvider is not null
+                bool preferRange = rangeProvider is not null
                     && rangeProvider.IsReady
                     && rangeProvider.ContainsTime(timeSec)
-                    && rangeProvider.TryGetThumbnailTile(rangeProvider.IndexForTime(tileTime), out sheet, out sourceRect)
+                    && (provider is null || rangeProvider.Layout.IntervalSeconds <= provider.Layout.IntervalSeconds + 1e-6);
+
+                if (preferRange
+                    && rangeProvider!.TryGetThumbnailTile(rangeProvider.IndexForTime(tileTime), out sheet, out sourceRect)
                     && sheet is not null)
                 {
                     hasTile = true;
@@ -1941,9 +1944,15 @@ public sealed class TimelineControl : Control
 
     private void UpdateHoverPopup(Point mousePosition, TimeSpan time)
     {
-        IImage? image = RangeThumbnails is { IsReady: true } rp && rp.ContainsTime(time.TotalSeconds)
-            ? rp.GetThumbnail(time) ?? Thumbnails?.GetThumbnail(time)
-            : Thumbnails?.GetThumbnail(time);
+        IRangeThumbnailProvider? rp = RangeThumbnails;
+        IThumbnailProvider? baseProvider = Thumbnails;
+        bool useRange = rp is { IsReady: true }
+            && rp.ContainsTime(time.TotalSeconds)
+            && (baseProvider is null || rp.Layout.IntervalSeconds <= baseProvider.Layout.IntervalSeconds + 1e-6);
+
+        IImage? image = useRange
+            ? rp!.GetThumbnail(time) ?? baseProvider?.GetThumbnail(time)
+            : baseProvider?.GetThumbnail(time);
         _hoverPopup.Update(this, mousePosition, time, image, Duration);
     }
 

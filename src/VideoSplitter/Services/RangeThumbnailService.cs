@@ -73,6 +73,7 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         double intervalSeconds = span / tileCount;
         int cols = Math.Min(GridColumns, tileCount);
         int rows = Math.Max(1, (int)Math.Ceiling(tileCount / (double)cols));
+        int maxCells = cols * rows;
 
         string tempDir = Path.Combine(Path.GetTempPath(), "VideoSplitter");
         Directory.CreateDirectory(tempDir);
@@ -80,15 +81,32 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
 
         try
         {
-            string[] args = BuildArgs(media.Path, clampedStart, span, intervalSeconds, tileCount, cols, rows, tempFile);
+            string[] args = BuildArgs(media.Path, clampedStart, span, intervalSeconds, cols, rows, tempFile);
             int decodedCount = 0;
+            var frameTimestamps = new List<double>(maxCells);
 
             void HandleStderr(string line)
             {
-                if (line.Contains("Parsed_showinfo", StringComparison.Ordinal))
+                if (!line.Contains("Parsed_showinfo", StringComparison.Ordinal)
+                    || !line.Contains("mean:[", StringComparison.Ordinal))
                 {
-                    Interlocked.Increment(ref decodedCount);
+                    return;
                 }
+
+                int count = Interlocked.Increment(ref decodedCount);
+                if (count > maxCells)
+                {
+                    return;
+                }
+
+                double relPts = TryParseShowInfoPtsTime(line);
+                double absTime = Math.Clamp(clampedStart + relPts, clampedStart, totalSec);
+                if (frameTimestamps.Count > 0 && absTime < frameTimestamps[^1])
+                {
+                    absTime = frameTimestamps[^1];
+                }
+
+                frameTimestamps.Add(absTime);
             }
 
             CommandResult result = await Cli.Wrap(_ffmpegPath)
@@ -117,7 +135,9 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
 
             int actualThumbWidth = Math.Max(2, bitmap.PixelSize.Width / cols);
             int actualThumbHeight = Math.Max(2, bitmap.PixelSize.Height / rows);
-            int validFrames = decodedCount > 0 ? Math.Min(decodedCount, tileCount) : tileCount;
+            int validFrames = frameTimestamps.Count > 0
+                ? Math.Min(frameTimestamps.Count, maxCells)
+                : Math.Min(Math.Max(1, decodedCount), tileCount);
             var layout = new SpriteSet(
                 Directory: string.Empty,
                 IntervalSeconds: intervalSeconds,
@@ -125,9 +145,10 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                 ThumbHeight: actualThumbHeight,
                 Columns: cols,
                 Rows: rows,
-                Count: tileCount,
+                Count: validFrames,
                 SheetCount: 1,
-                ValidFrameCount: validFrames);
+                ValidFrameCount: validFrames,
+                FrameTimestamps: frameTimestamps.Count > 0 ? frameTimestamps : null);
 
             return new RangeThumbnailStrip(layout, bitmap, clampedStart, clampedEnd);
         }
@@ -151,7 +172,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         double startSeconds,
         double spanSeconds,
         double intervalSeconds,
-        int tileCount,
         int cols,
         int rows,
         string outputPath)
@@ -165,7 +185,7 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
             "-threads", "2"
         };
 
-        if (spanSeconds > 90.0 && intervalSeconds >= 2.0)
+        if (spanSeconds > 600.0 && intervalSeconds >= 5.0)
         {
             args.Add("-skip_frame");
             args.Add("nokey");
@@ -174,7 +194,8 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         double readDuration = spanSeconds + Math.Min(1.0, intervalSeconds * 0.5);
         string ssText = startSeconds.ToString("0.###", CultureInfo.InvariantCulture);
         string tText = readDuration.ToString("0.###", CultureInfo.InvariantCulture);
-        string fpsExpr = $"{tileCount.ToString(CultureInfo.InvariantCulture)}/{spanSeconds.ToString("0.######", CultureInfo.InvariantCulture)}";
+        string intervalExpr = intervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
+        string selectExpr = $"if(isnan(t)\\,0\\,if(gte(t\\,-0.05)*gte(max(0\\,floor((t+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor((t+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
 
         args.Add("-ss");
         args.Add(ssText);
@@ -186,7 +207,7 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         args.Add("-sn");
         args.Add("-dn");
         args.Add("-vf");
-        args.Add($"fps={fpsExpr},scale={ThumbWidth}:-2,showinfo,tile={cols}x{rows}:color=0x22262E");
+        args.Add($"select='{selectExpr}',scale={ThumbWidth}:-2,showinfo,tile={cols}x{rows}:color=0x22262E");
         args.Add("-frames:v");
         args.Add("1");
         args.Add("-q:v");
@@ -194,6 +215,28 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         args.Add(outputPath);
 
         return args.ToArray();
+    }
+
+    private static double TryParseShowInfoPtsTime(string line)
+    {
+        int ptsIdx = line.IndexOf("pts_time:", StringComparison.Ordinal);
+        if (ptsIdx < 0)
+        {
+            return 0.0;
+        }
+
+        ReadOnlySpan<char> ptsSpan = line.AsSpan(ptsIdx + "pts_time:".Length).TrimStart();
+        int endIdx = ptsSpan.IndexOf(' ');
+        if (endIdx > 0)
+        {
+            ptsSpan = ptsSpan[..endIdx];
+        }
+
+        return double.TryParse(ptsSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedPts)
+            && double.IsFinite(parsedPts)
+            && parsedPts >= -0.05
+            ? Math.Max(0.0, parsedPts)
+            : 0.0;
     }
 
     private static void TryDeleteFile(string path)
@@ -248,9 +291,18 @@ public sealed class RangeThumbnailStrip : IRangeThumbnailProvider
             return 0;
         }
 
-        double rel = Math.Max(0.0, time.TotalSeconds - RangeStartSeconds);
-        int rawIndex = (int)Math.Floor(rel / Layout.IntervalSeconds);
         int validLimit = Math.Max(1, Math.Min(Layout.ValidFrameCount, Layout.Count));
+        if (Layout.FrameTimestamps is { Count: > 0 } timestamps)
+        {
+            int limit = Math.Min(validLimit, timestamps.Count);
+            if (limit > 0)
+            {
+                return ThumbnailStore.FindNearestFrameIndex(timestamps, limit, time.TotalSeconds);
+            }
+        }
+
+        double rel = Math.Max(0.0, time.TotalSeconds - RangeStartSeconds);
+        int rawIndex = (int)Math.Round(rel / Layout.IntervalSeconds, MidpointRounding.AwayFromZero);
         return Math.Clamp(rawIndex, 0, validLimit - 1);
     }
 
