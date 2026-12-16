@@ -192,6 +192,34 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
 
         ordered.Sort((a, b) => a.ClampedSec.CompareTo(b.ClampedSec));
 
+        double totalSpan = ordered[^1].ClampedSec - ordered[0].ClampedSec;
+        double avgSpacing = ordered.Count > 1 ? totalSpan / (ordered.Count - 1) : totalSpan;
+        if (totalSpan > 12.0 || avgSpacing >= 1.5 || ordered.Count <= 3)
+        {
+            var parallelOptions = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = 4,
+                CancellationToken = ct
+            };
+
+            await Parallel.ForEachAsync(ordered, parallelOptions, async (target, token) =>
+            {
+                if (_disposed || token.IsCancellationRequested || target.Keys.Count == 0)
+                {
+                    return;
+                }
+
+                TimeSpan reqTime = target.Keys[0].Time;
+                Bitmap? bmp = await GetExactFrameAsync(media, reqTime, token).ConfigureAwait(false);
+                if (bmp is not null && onFrameReady is not null && !token.IsCancellationRequested && !_disposed)
+                {
+                    onFrameReady(reqTime, bmp);
+                }
+            }).ConfigureAwait(false);
+
+            return;
+        }
+
         const int maxBatchSize = 64;
         for (int offset = 0; offset < ordered.Count; offset += maxBatchSize)
         {
@@ -216,8 +244,7 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
 
         double minTarget = batch[0].ClampedSec;
         double maxTarget = batch[^1].ClampedSec;
-        bool sequentialFromStart = maxTarget <= 900.0 || (minTarget <= 120.0 && maxTarget <= 1200.0);
-        double preSeek = sequentialFromStart ? 0.0 : Math.Max(0.0, minTarget - 12.0);
+        double preSeek = minTarget <= 10.0 ? 0.0 : Math.Max(0.0, minTarget - 5.0);
         double spanEstimate = Math.Max(1.0, maxTarget - preSeek);
         TimeSpan timeout = TimeSpan.FromSeconds(Math.Clamp(15.0 + (spanEstimate * 0.25), 25.0, 180.0));
 
