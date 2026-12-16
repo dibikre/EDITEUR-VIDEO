@@ -484,7 +484,7 @@ public sealed class FfmpegService : IFfmpegService
         }
     }
 
-    private static MediaInfo ParseProbeJson(string path, string json)
+    private MediaInfo ParseProbeJson(string path, string json)
     {
         if (string.IsNullOrWhiteSpace(json))
         {
