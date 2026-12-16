@@ -160,11 +160,9 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
 
         double fps = GetEffectiveFps(media);
         double totalSeconds = Math.Max(0.0, media.Duration.TotalSeconds);
-        long maxSafeFrame = totalSeconds > 0.0
-            ? Math.Max(0L, (long)Math.Floor(Math.Max(0.0, totalSeconds - (1.5 / fps)) * fps))
-            : 0L;
+        double maxSafeSec = totalSeconds > 0.35 ? Math.Max(0.0, totalSeconds - 0.12) : totalSeconds;
 
-        var uniqueByKey = new Dictionary<HoverCacheKey, (TimeSpan Time, double ClampedSec, long FrameIndex)>();
+        var uniqueByKey = new Dictionary<HoverCacheKey, (TimeSpan Time, double ClampedSec)>();
         for (int i = 0; i < times.Count; i++)
         {
             TimeSpan t = times[i];
@@ -176,10 +174,8 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             HoverCacheKey key = BuildKey(media, t);
             if (!uniqueByKey.ContainsKey(key))
             {
-                double clampedSec = Math.Clamp(t.TotalSeconds, 0.0, totalSeconds);
-                long rawFrame = (long)Math.Round(clampedSec * fps);
-                long frameIdx = Math.Clamp(rawFrame, 0L, maxSafeFrame);
-                uniqueByKey[key] = (t, clampedSec, frameIdx);
+                double clampedSec = Math.Clamp(t.TotalSeconds, 0.0, maxSafeSec);
+                uniqueByKey[key] = (t, clampedSec);
             }
         }
 
@@ -188,52 +184,20 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             return;
         }
 
-        var ordered = new List<(HoverCacheKey Key, TimeSpan Time, double ClampedSec, long FrameIndex)>(uniqueByKey.Count);
-        foreach (KeyValuePair<HoverCacheKey, (TimeSpan Time, double ClampedSec, long FrameIndex)> kv in uniqueByKey)
+        var ordered = new List<SequentialFrameTarget>(uniqueByKey.Count);
+        foreach (KeyValuePair<HoverCacheKey, (TimeSpan Time, double ClampedSec)> kv in uniqueByKey)
         {
-            ordered.Add((kv.Key, kv.Value.Time, kv.Value.ClampedSec, kv.Value.FrameIndex));
+            ordered.Add(new SequentialFrameTarget(kv.Value.ClampedSec, [(kv.Key, kv.Value.Time)]));
         }
 
         ordered.Sort((a, b) => a.ClampedSec.CompareTo(b.ClampedSec));
 
-        // Regrouper les cibles partageant exactement la meme frame decodee en mode CFR.
-        var groupedTargets = new List<SequentialFrameTarget>(ordered.Count);
-        if (!media.IsVariableFrameRate)
-        {
-            for (int i = 0; i < ordered.Count; i++)
-            {
-                var item = ordered[i];
-                if (groupedTargets.Count > 0 && groupedTargets[^1].FrameIndex == item.FrameIndex)
-                {
-                    groupedTargets[^1].Keys.Add((item.Key, item.Time));
-                }
-                else
-                {
-                    groupedTargets.Add(new SequentialFrameTarget(
-                        item.ClampedSec,
-                        item.FrameIndex,
-                        [(item.Key, item.Time)]));
-                }
-            }
-        }
-        else
-        {
-            for (int i = 0; i < ordered.Count; i++)
-            {
-                var item = ordered[i];
-                groupedTargets.Add(new SequentialFrameTarget(
-                    item.ClampedSec,
-                    item.FrameIndex,
-                    [(item.Key, item.Time)]));
-            }
-        }
-
-        int maxBatchSize = media.IsVariableFrameRate ? 32 : 96;
-        for (int offset = 0; offset < groupedTargets.Count; offset += maxBatchSize)
+        const int maxBatchSize = 64;
+        for (int offset = 0; offset < ordered.Count; offset += maxBatchSize)
         {
             ct.ThrowIfCancellationRequested();
-            int count = Math.Min(maxBatchSize, groupedTargets.Count - offset);
-            List<SequentialFrameTarget> batch = groupedTargets.GetRange(offset, count);
+            int count = Math.Min(maxBatchSize, ordered.Count - offset);
+            List<SequentialFrameTarget> batch = ordered.GetRange(offset, count);
             await RunSequentialBatchAsync(media, batch, fps, onFrameReady, ct).ConfigureAwait(false);
         }
     }
@@ -513,34 +477,26 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             "-threads", "2"
         };
 
-        string selectExpr;
-        if (preSeek <= 0.0 && !media.IsVariableFrameRate)
+        double halfFrame = 0.5 / fps;
+        double startOffset = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
+        string shiftedT = ThumbnailService.FormatShiftedTimeExpr(startOffset);
+        string expr = "0";
+        for (int i = batch.Count - 1; i >= 0; i--)
         {
-            selectExpr = string.Join('+', batch.Select(t => $"eq(n\\,{t.FrameIndex})"));
+            double tVal = Math.Max(0.0, batch[i].ClampedSec - halfFrame);
+            string tText = tVal.ToString("0.####", CultureInfo.InvariantCulture);
+            expr = $"if(eq(ld(0)\\,{i})\\,if(gte({shiftedT}\\,{tText})\\,st(0\\,{i + 1})*0+1\\,0)\\,{expr})";
         }
-        else
-        {
-            double halfFrame = 0.5 / fps;
-            double startOffset = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
-            string shiftedT = ThumbnailService.FormatShiftedTimeExpr(startOffset);
-            string expr = "0";
-            for (int i = batch.Count - 1; i >= 0; i--)
-            {
-                double tVal = Math.Max(0.0, batch[i].ClampedSec - halfFrame);
-                string tText = tVal.ToString("0.####", CultureInfo.InvariantCulture);
-                expr = $"if(eq(ld(0)\\,{i})\\,if(gte({shiftedT}\\,{tText})\\,st(0\\,{i + 1})*0+1\\,0)\\,{expr})";
-            }
 
-            selectExpr = $"if(isnan(t)\\,0\\,{expr})";
-        }
+        string selectExpr = $"if(isnan(t)\\,0\\,{expr})";
 
         if (preSeek > 0.0)
         {
             args.Add("-ss");
             args.Add(preSeek.ToString("0.###", CultureInfo.InvariantCulture));
-            args.Add("-copyts");
         }
 
+        args.Add("-copyts");
         args.Add("-i");
         args.Add(media.Path);
         args.Add("-an");
@@ -566,13 +522,11 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
     private sealed class SequentialFrameTarget
     {
         public double ClampedSec { get; }
-        public long FrameIndex { get; }
         public List<(HoverCacheKey Key, TimeSpan Time)> Keys { get; }
 
-        public SequentialFrameTarget(double clampedSec, long frameIndex, List<(HoverCacheKey Key, TimeSpan Time)> keys)
+        public SequentialFrameTarget(double clampedSec, List<(HoverCacheKey Key, TimeSpan Time)> keys)
         {
             ClampedSec = clampedSec;
-            FrameIndex = frameIndex;
             Keys = keys;
         }
     }

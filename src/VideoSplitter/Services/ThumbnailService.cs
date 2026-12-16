@@ -16,7 +16,7 @@ public sealed class ThumbnailService : IThumbnailService
     private const int GridRows = 10;
     private const int CellsPerSheet = GridColumns * GridRows;
     private const int MaxStderrLines = 20;
-    private const int CurrentMetaVersion = 6;
+    private const int CurrentMetaVersion = 7;
     private const double SkipFrameNoKeyThresholdSeconds = 1800.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -319,7 +319,6 @@ public sealed class ThumbnailService : IThumbnailService
         int trailingBlackFrames = 0;
         double lastPtsSeconds = 0.0;
         var frameTimestamps = new List<double>(layout.Count + 8);
-        bool useDecodedFrameCounter = ShouldUseDecodedFrameCounter(media);
 
         int emittedSheets = 0;
         using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -383,11 +382,7 @@ public sealed class ThumbnailService : IThumbnailService
                     int currentCount = Interlocked.Increment(ref decodedFrames);
                     double relativePts = ptsTime - startOffsetSeconds;
                     double normalizedPts = Math.Clamp(relativePts, 0.0, totalSeconds);
-                    if (useDecodedFrameCounter && frameTimestamps.Count > 0 && normalizedPts <= frameTimestamps[^1] + 1e-4)
-                    {
-                        normalizedPts = Math.Clamp(frameTimestamps.Count * layout.IntervalSeconds, 0.0, totalSeconds);
-                    }
-                    else if (frameTimestamps.Count > 0 && normalizedPts < frameTimestamps[^1])
+                    if (frameTimestamps.Count > 0 && normalizedPts < frameTimestamps[^1])
                     {
                         normalizedPts = frameTimestamps[^1];
                     }
@@ -595,25 +590,10 @@ public sealed class ThumbnailService : IThumbnailService
             args.Add("2");
         }
 
-        bool useDecodedFrameCounter = ShouldUseDecodedFrameCounter(media);
-        double effectiveFps = media.Fps > 0 && double.IsFinite(media.Fps)
-            ? Math.Clamp(media.Fps, 1.0, 240.0)
-            : 25.0;
+        double startOffset = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
+        string shiftedT = FormatShiftedTimeExpr(startOffset);
         string intervalExpr = layout.IntervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
-        string selectExpr;
-        if (useDecodedFrameCounter)
-        {
-            string fpsExpr = effectiveFps.ToString("0.######", CultureInfo.InvariantCulture);
-            string frameTimeExpr = $"(n/{fpsExpr})";
-            selectExpr = $"if(gte(max(0\\,floor(({frameTimeExpr}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({frameTimeExpr}+1e-4)/{intervalExpr}))+1)*0+1\\,0)";
-        }
-        else
-        {
-            double startOffset = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
-            string shiftedT = FormatShiftedTimeExpr(startOffset);
-            selectExpr = $"if(isnan({shiftedT})\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
-        }
-
+        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
         string outputPattern = Path.Combine(layout.Directory, "sprite_%03d.jpg");
 
         args.Add("-copyts");
@@ -635,9 +615,6 @@ public sealed class ThumbnailService : IThumbnailService
 
         return args.ToArray();
     }
-
-    private static bool ShouldUseDecodedFrameCounter(MediaInfo media)
-        => media.Duration.TotalSeconds <= SkipFrameNoKeyThresholdSeconds && !media.IsVariableFrameRate;
 
     internal static string FormatShiftedTimeExpr(double offsetSeconds)
     {

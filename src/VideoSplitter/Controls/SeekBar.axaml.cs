@@ -371,7 +371,7 @@ public partial class SeekBar : UserControl
 
     private void ScheduleExactHoverFetch()
     {
-        if (_exactHoverCts is not null && Math.Abs(_pendingHoverTime.TotalSeconds - _inflightHoverTime.TotalSeconds) > 0.05)
+        if (_exactHoverCts is not null && Math.Abs(_pendingHoverTime.TotalSeconds - _inflightHoverTime.TotalSeconds) > 0.015)
         {
             _exactHoverCts.Cancel();
             _exactHoverCts.Dispose();
@@ -409,7 +409,7 @@ public partial class SeekBar : UserControl
             return;
         }
 
-        if (_exactHoverCts is not null && Math.Abs(targetTime.TotalSeconds - _inflightHoverTime.TotalSeconds) <= 0.05)
+        if (_exactHoverCts is not null && Math.Abs(targetTime.TotalSeconds - _inflightHoverTime.TotalSeconds) <= 0.015)
         {
             return;
         }
@@ -459,7 +459,7 @@ public partial class SeekBar : UserControl
                 return;
             }
 
-            if (Math.Abs(_pendingHoverTime.TotalSeconds - targetTime.TotalSeconds) <= 0.05)
+            if (Math.Abs(_pendingHoverTime.TotalSeconds - targetTime.TotalSeconds) <= 0.015)
             {
                 _hoverPopup.Update(this, _pendingHoverMousePos, _pendingHoverTime, exactBitmap, Duration);
             }
