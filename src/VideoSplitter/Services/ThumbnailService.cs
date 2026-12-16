@@ -16,8 +16,8 @@ public sealed class ThumbnailService : IThumbnailService
     private const int GridRows = 10;
     private const int CellsPerSheet = GridColumns * GridRows;
     private const int MaxStderrLines = 20;
-    private const int CurrentMetaVersion = 9;
-    private const double SkipFrameNoKeyThresholdSeconds = 1800.0;
+    private const int CurrentMetaVersion = 10;
+    private const double SkipFrameNoKeyThresholdSeconds = 600.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -235,21 +235,34 @@ public sealed class ThumbnailService : IThumbnailService
     {
         SheetsReset?.Invoke(this, new ThumbnailSheetsResetEventArgs(layout.Directory));
 
+        bool usedSkipNoKey = media.Duration.TotalSeconds > SkipFrameNoKeyThresholdSeconds;
         FfmpegPassStats pass1 = await RunFfmpegPassAsync(
-            media, layout, lowPriority, useCopyTs: true, allowSkipNoKey: true, progress, ct).ConfigureAwait(false);
+            media, layout, lowPriority, useCopyTs: false, allowSkipNoKey: true, progress, ct).ConfigureAwait(false);
 
-        if (ShouldRunRepairPass(media, layout, pass1, out string reason))
+        if (ShouldRunRepairPass(media, layout, pass1, usedSkipNoKey, out string reason))
         {
+            string fallbackDesc = usedSkipNoKey ? "sans -skip_frame nokey" : "avec -copyts";
             _logger.Warn(
-                $"Anomalie detectee lors de l'extraction des vignettes ({Path.GetFileName(media.Path)}) : {reason}. Relance normalisee sans -copyts.");
+                $"Anomalie detectee lors de l'extraction des vignettes ({Path.GetFileName(media.Path)}) : {reason}. Relance {fallbackDesc}.");
             SheetsReset?.Invoke(this, new ThumbnailSheetsResetEventArgs(layout.Directory));
 
             FfmpegPassStats pass2 = await RunFfmpegPassAsync(
-                media, layout, lowPriority, useCopyTs: false, allowSkipNoKey: false, progress, ct).ConfigureAwait(false);
+                media,
+                layout,
+                lowPriority,
+                useCopyTs: !usedSkipNoKey,
+                allowSkipNoKey: false,
+                progress,
+                ct).ConfigureAwait(false);
 
             if (pass2.ExitCode == 0 && pass2.SheetsProduced > 0 && pass2.DecodedFrames > 0)
             {
                 return pass2;
+            }
+
+            if (pass1.ExitCode == 0 && pass1.SheetsProduced > 0 && pass1.DecodedFrames > 0 && !pass1.HasNonMonotonicPts)
+            {
+                return pass1;
             }
 
             string tail = !string.IsNullOrWhiteSpace(pass2.StderrTail) ? pass2.StderrTail : pass1.StderrTail;
@@ -264,6 +277,7 @@ public sealed class ThumbnailService : IThumbnailService
         MediaInfo media,
         SpriteSet layout,
         FfmpegPassStats pass,
+        bool usedSkipNoKey,
         out string reason)
     {
         if (pass.ExitCode != 0 || pass.SheetsProduced == 0 || pass.DecodedFrames == 0)
@@ -298,7 +312,8 @@ public sealed class ThumbnailService : IThumbnailService
             return true;
         }
 
-        if (effectiveVideoDuration >= 4.0
+        if (!usedSkipNoKey
+            && effectiveVideoDuration >= 4.0
             && pass.LastPtsSeconds < effectiveVideoDuration * 0.78
             && pass.DecodedFrames < layout.Count * 0.75)
         {
@@ -306,9 +321,12 @@ public sealed class ThumbnailService : IThumbnailService
             return true;
         }
 
-        if (totalSeconds > SkipFrameNoKeyThresholdSeconds && pass.DecodedFrames < layout.Count * 0.5)
+        if (usedSkipNoKey
+            && effectiveVideoDuration >= 10.0
+            && pass.DecodedFrames < 3
+            && pass.LastPtsSeconds < effectiveVideoDuration * 0.45)
         {
-            reason = $"trop peu de keyframes capturees ({pass.DecodedFrames}/{layout.Count})";
+            reason = $"extraction nokey interrompue ({pass.DecodedFrames} keyframe(s), {pass.LastPtsSeconds:F1}s / {effectiveVideoDuration:F1}s)";
             return true;
         }
 
@@ -654,7 +672,7 @@ public sealed class ThumbnailService : IThumbnailService
         }
 
         args.Add("-threads");
-        args.Add(lowPriority ? "1" : "2");
+        args.Add(lowPriority ? "1" : "0");
 
         double startOffset = useCopyTs && double.IsFinite(media.StartTime.TotalSeconds)
             ? media.StartTime.TotalSeconds

@@ -34,7 +34,6 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
     {
         public readonly object Sync = new();
         public bool NeedWidePreSeek;
-        public bool UseNormalizedOutputSeek;
         public double CustomPreSeekSeconds = DefaultPreSeekSeconds;
         public bool LoggedAnomaly;
     }
@@ -109,8 +108,7 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
     {
         double fps = GetEffectiveFps(media);
         double frameStep = 1.0 / fps;
-        double halfFrame = 0.5 * frameStep;
-        double frameTolerance = Math.Max(0.22, 2.5 * frameStep);
+        double exactTolerance = Math.Max(0.08, 2.0 * frameStep);
 
         double requestedSec = Math.Max(0.0, time.TotalSeconds);
         double baseDuration = Math.Max(0.0, media.Duration.TotalSeconds);
@@ -134,18 +132,15 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             ? videoStartRel
             : safeTarget;
 
-        double targetInMedia = Math.Max(0.0, effectiveTarget - halfFrame);
         int thumbHeight = ComputeHoverThumbHeight(media);
 
         string normalizedPath = NormalizePath(media.Path);
         VideoSeekProfile profile = _seekProfiles.GetOrAdd(normalizedPath, _ => new VideoSeekProfile());
         bool needWidePreSeek;
-        bool useNormalizedOutputSeek;
         double preSeekMargin;
         lock (profile.Sync)
         {
             needWidePreSeek = profile.NeedWidePreSeek;
-            useNormalizedOutputSeek = profile.UseNormalizedOutputSeek;
             preSeekMargin = profile.CustomPreSeekSeconds;
         }
 
@@ -153,14 +148,14 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
         byte[]? fallbackBytes = null;
         double fallbackError = double.MaxValue;
 
-        void ConsiderFallback(byte[]? bytes, double? pts)
+        void ConsiderFallback(byte[]? bytes, double? absPts)
         {
             if (bytes is null)
             {
                 return;
             }
 
-            double err = pts.HasValue ? Math.Abs(pts.Value - effectiveTarget) : double.MaxValue - 1.0;
+            double err = absPts.HasValue ? Math.Abs(absPts.Value - effectiveTarget) : double.MaxValue - 1.0;
             if (fallbackBytes is null || err < fallbackError)
             {
                 fallbackBytes = bytes;
@@ -170,78 +165,78 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
 
         try
         {
-            // Passe 0 : seek direct rapide avec -copyts (sauf flux MPEG-TS/PS ou profil deja marque).
-            if (!useNormalizedOutputSeek && !needWidePreSeek && !isMpegStream)
+            // Passe 0 (modele compil.pyw) : -ss direct avant -i sans -copyts ni -vsync 0.
+            if (!needWidePreSeek && !isMpegStream)
             {
-                string[] tier0Args = BuildDirectSingleFrameArgs(media.Path, targetInMedia, thumbHeight);
+                string[] tier0Args = BuildDirectSingleFrameArgs(media.Path, effectiveTarget, thumbHeight);
                 (byte[]? bytes0, double? pts0) = await TryCaptureSingleFrameAsync(
-                    tier0Args, startOffset, subtractStartOffset: true, ExtractTimeout, ct).ConfigureAwait(false);
+                    tier0Args, baseSeekSeconds: effectiveTarget, ExtractTimeout, ct).ConfigureAwait(false);
 
                 ct.ThrowIfCancellationRequested();
                 ConsiderFallback(bytes0, pts0);
 
-                if (bytes0 is not null && pts0.HasValue && Math.Abs(pts0.Value - effectiveTarget) <= frameTolerance)
+                if (bytes0 is not null
+                    && pts0.HasValue
+                    && (pts0.Value - effectiveTarget) >= -0.08
+                    && (pts0.Value - effectiveTarget) <= exactTolerance)
                 {
                     return DecodeAndStore(media, time, bytes0, overwriteCache);
                 }
             }
 
-            // Passe 1 : pre-seek elargi (-ss target - marge) + select='gte(t, absTarget)' avec -copyts.
-            if (!useNormalizedOutputSeek)
+            // Passe 1 : pre-seek hybride (-ss target - marge) + select='gte(t, delta)' sans -copyts.
+            double preSeek = effectiveTarget <= preSeekMargin ? 0.0 : Math.Max(0.0, effectiveTarget - preSeekMargin);
+            double delta = Math.Max(0.0, effectiveTarget - preSeek);
+            string[] tier1Args = BuildWidePreSeekSingleFrameArgs(media.Path, preSeek, delta, thumbHeight);
+            (byte[]? bytes1, double? pts1) = await TryCaptureSingleFrameAsync(
+                tier1Args, baseSeekSeconds: preSeek, TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
+
+            ct.ThrowIfCancellationRequested();
+            ConsiderFallback(bytes1, pts1);
+
+            if (bytes1 is not null && pts1.HasValue && Math.Abs(pts1.Value - effectiveTarget) <= exactTolerance)
             {
-                double preSeek = Math.Max(0.0, effectiveTarget - preSeekMargin);
-                double absTarget = startOffset + targetInMedia;
-                string[] tier1Args = BuildWidePreSeekSingleFrameArgs(media.Path, preSeek, absTarget, thumbHeight);
-                (byte[]? bytes1, double? pts1) = await TryCaptureSingleFrameAsync(
-                    tier1Args, startOffset, subtractStartOffset: true, TimeSpan.FromSeconds(8), ct).ConfigureAwait(false);
+                MarkWidePreSeek(profile, media.Path, preSeekMargin);
+                return DecodeAndStore(media, time, bytes1, overwriteCache);
+            }
+
+            // Si le GOP depasse la marge ou si le demuxeur a depasse la cible (ex: .ts), elargir le pre-seek.
+            if (preSeek > 0.0
+                && preSeekMargin < WidePreSeekSeconds
+                && (!pts1.HasValue || pts1.Value > effectiveTarget + exactTolerance))
+            {
+                double widerPreSeek = effectiveTarget <= WidePreSeekSeconds ? 0.0 : Math.Max(0.0, effectiveTarget - WidePreSeekSeconds);
+                double widerDelta = Math.Max(0.0, effectiveTarget - widerPreSeek);
+                string[] tier1WideArgs = BuildWidePreSeekSingleFrameArgs(media.Path, widerPreSeek, widerDelta, thumbHeight);
+                (byte[]? bytes1Wide, double? pts1Wide) = await TryCaptureSingleFrameAsync(
+                    tier1WideArgs, baseSeekSeconds: widerPreSeek, TimeSpan.FromSeconds(12), ct).ConfigureAwait(false);
 
                 ct.ThrowIfCancellationRequested();
-                ConsiderFallback(bytes1, pts1);
+                ConsiderFallback(bytes1Wide, pts1Wide);
 
-                if (bytes1 is not null && pts1.HasValue && Math.Abs(pts1.Value - effectiveTarget) <= frameTolerance)
+                if (bytes1Wide is not null && pts1Wide.HasValue && Math.Abs(pts1Wide.Value - effectiveTarget) <= exactTolerance)
                 {
-                    MarkWidePreSeek(profile, media.Path, preSeekMargin);
-                    return DecodeAndStore(media, time, bytes1, overwriteCache);
-                }
-
-                // Si le GOP depasse 15s (la premiere frame retournee est apres la cible), elargir encore le pre-seek.
-                if (preSeek > 0.0
-                    && preSeekMargin < WidePreSeekSeconds
-                    && (!pts1.HasValue || pts1.Value > effectiveTarget + frameTolerance))
-                {
-                    double widerPreSeek = Math.Max(0.0, effectiveTarget - WidePreSeekSeconds);
-                    string[] tier1WideArgs = BuildWidePreSeekSingleFrameArgs(media.Path, widerPreSeek, absTarget, thumbHeight);
-                    (byte[]? bytes1Wide, double? pts1Wide) = await TryCaptureSingleFrameAsync(
-                        tier1WideArgs, startOffset, subtractStartOffset: true, TimeSpan.FromSeconds(12), ct).ConfigureAwait(false);
-
-                    ct.ThrowIfCancellationRequested();
-                    ConsiderFallback(bytes1Wide, pts1Wide);
-
-                    if (bytes1Wide is not null && pts1Wide.HasValue && Math.Abs(pts1Wide.Value - effectiveTarget) <= frameTolerance)
-                    {
-                        MarkWidePreSeek(profile, media.Path, WidePreSeekSeconds);
-                        return DecodeAndStore(media, time, bytes1Wide, overwriteCache);
-                    }
+                    MarkWidePreSeek(profile, media.Path, WidePreSeekSeconds);
+                    return DecodeAndStore(media, time, bytes1Wide, overwriteCache);
                 }
             }
 
-            // Passe 2 : mode normalise sans -copyts (corrige resets PTS, index casses, durees tronquees).
-            string[] tier2Args = BuildNormalizedSingleFrameArgs(media.Path, targetInMedia, thumbHeight);
-            TimeSpan tier2Timeout = TimeSpan.FromSeconds(Math.Clamp(12.0 + (effectiveTarget * 0.15), 15.0, 30.0));
-            (byte[]? bytes2, double? pts2) = await TryCaptureSingleFrameAsync(
-                tier2Args, startOffset: 0.0, subtractStartOffset: false, tier2Timeout, ct).ConfigureAwait(false);
-
-            ct.ThrowIfCancellationRequested();
-            ConsiderFallback(bytes2, pts2);
-
-            if (bytes2 is not null)
+            // Passe 2 : secours sans -ss strictement borne pour les flux a reset PTS (ex: concat .ts).
+            bool allowNoSeekFallback = effectiveTarget <= 90.0 || (fallbackBytes is null && effectiveTarget <= 180.0);
+            if (allowNoSeekFallback)
             {
-                if (!useNormalizedOutputSeek && pts2.HasValue && Math.Abs(pts2.Value - effectiveTarget) <= Math.Max(0.5, frameTolerance))
-                {
-                    MarkNormalizedMode(profile, media.Path, effectiveTarget);
-                }
+                string[] tier2Args = BuildNormalizedSingleFrameArgs(media.Path, effectiveTarget, thumbHeight);
+                TimeSpan tier2Timeout = TimeSpan.FromSeconds(Math.Clamp(8.0 + (effectiveTarget * 0.12), 10.0, 20.0));
+                (byte[]? bytes2, double? pts2) = await TryCaptureSingleFrameAsync(
+                    tier2Args, baseSeekSeconds: 0.0, tier2Timeout, ct).ConfigureAwait(false);
 
-                return DecodeAndStore(media, time, bytes2, overwriteCache);
+                ct.ThrowIfCancellationRequested();
+                ConsiderFallback(bytes2, pts2);
+
+                if (bytes2 is not null && pts2.HasValue && Math.Abs(pts2.Value - effectiveTarget) <= Math.Max(0.5, exactTolerance))
+                {
+                    return DecodeAndStore(media, time, bytes2, overwriteCache);
+                }
             }
 
             if (fallbackBytes is not null)
@@ -280,10 +275,9 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
         }
     }
 
-    private async Task<(byte[]? JpegBytes, double? RelativePts)> TryCaptureSingleFrameAsync(
+    private async Task<(byte[]? JpegBytes, double? AbsolutePts)> TryCaptureSingleFrameAsync(
         string[] args,
-        double startOffset,
-        bool subtractStartOffset,
+        double baseSeekSeconds,
         TimeSpan timeout,
         CancellationToken ct)
     {
@@ -300,12 +294,12 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
 
             if (TryParseShowInfoPtsTime(line, out double rawPts))
             {
-                double relPts = subtractStartOffset ? (rawPts - startOffset) : rawPts;
+                double absPts = baseSeekSeconds + rawPts;
                 lock (ptsLock)
                 {
                     if (!capturedPts.HasValue)
                     {
-                        capturedPts = relPts;
+                        capturedPts = absPts;
                     }
                 }
             }
@@ -373,24 +367,6 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
         }
     }
 
-    private void MarkNormalizedMode(VideoSeekProfile profile, string mediaPath, double targetSeconds)
-    {
-        bool shouldLog = false;
-        lock (profile.Sync)
-        {
-            if (!profile.UseNormalizedOutputSeek)
-            {
-                profile.UseNormalizedOutputSeek = true;
-                shouldLog = true;
-            }
-        }
-
-        if (shouldLog)
-        {
-            _logger.Warn($"Anomalie de seek detectee pour {Path.GetFileName(mediaPath)} @ {targetSeconds:F2}s : bascule en mode normalise sans -copyts.");
-        }
-    }
-
     public async Task ExtractExactFramesSequentialAsync(
         MediaInfo media,
         IReadOnlyList<TimeSpan> times,
@@ -454,23 +430,14 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
 
         ordered.Sort((a, b) => a.ClampedSec.CompareTo(b.ClampedSec));
 
-        string normalizedPath = NormalizePath(media.Path);
-        bool useNormalizedMode = false;
-        if (_seekProfiles.TryGetValue(normalizedPath, out VideoSeekProfile? profile))
-        {
-            lock (profile.Sync)
-            {
-                useNormalizedMode = profile.UseNormalizedOutputSeek;
-            }
-        }
-
+        bool isMpegStream = IsMpegTransportOrProgramStream(media.Path);
         double totalSpan = ordered[^1].ClampedSec - ordered[0].ClampedSec;
         double avgSpacing = ordered.Count > 1 ? totalSpan / (ordered.Count - 1) : totalSpan;
-        if (useNormalizedMode || totalSpan > 12.0 || avgSpacing >= 1.5 || ordered.Count <= 3)
+        if (isMpegStream || totalSpan > 12.0 || avgSpacing >= 1.5 || ordered.Count <= 3)
         {
             var parallelOptions = new ParallelOptions
             {
-                MaxDegreeOfParallelism = useNormalizedMode ? 2 : 4,
+                MaxDegreeOfParallelism = 4,
                 CancellationToken = ct
             };
 
@@ -492,7 +459,7 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             return;
         }
 
-        const int maxBatchSize = 64;
+        const int maxBatchSize = 32;
         for (int offset = 0; offset < ordered.Count; offset += maxBatchSize)
         {
             ct.ThrowIfCancellationRequested();
@@ -528,8 +495,7 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
         double spanEstimate = Math.Max(1.0, maxTarget - preSeek);
         TimeSpan timeout = TimeSpan.FromSeconds(Math.Clamp(15.0 + (spanEstimate * 0.25), 25.0, 180.0));
 
-        double startOffset = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
-        string[] args = BuildSequentialBatchArgs(media, batch, preSeek, fps);
+        string[] args = BuildSequentialBatchArgs(media, batch, preSeek);
         int frameOrdinal = 0;
 
         var showInfoPts = new List<double>(batch.Count);
@@ -546,15 +512,15 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
 
             if (TryParseShowInfoPtsTime(line, out double rawPts))
             {
-                double relPts = rawPts - startOffset;
+                double absPts = preSeek + rawPts;
                 lock (ptsLock)
                 {
-                    if (showInfoPts.Count > 0 && relPts < showInfoPts[^1] - 0.05)
+                    if (showInfoPts.Count > 0 && absPts < showInfoPts[^1] - 0.05)
                     {
                         hasNonMonotonic = true;
                     }
 
-                    showInfoPts.Add(relPts);
+                    showInfoPts.Add(absPts);
                 }
             }
         }
@@ -627,7 +593,7 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
                 ptsNonMonotonic = hasNonMonotonic;
             }
 
-            double batchTolerance = Math.Max(0.45, 3.0 / fps);
+            double batchTolerance = Math.Max(0.12, 2.5 / fps);
             var repairTargets = new List<TimeSpan>();
             bool ptsMismatch = receivedCount < batch.Count || ptsSnapshot.Length < receivedCount || ptsNonMonotonic;
 
@@ -646,18 +612,14 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
 
             if (repairTargets.Count > 0)
             {
-                if (ptsNonMonotonic || repairTargets.Count >= Math.Max(2, batch.Count / 2))
-                {
-                    MarkNormalizedMode(profile, media.Path, minTarget);
-                }
-                else if (ptsMismatch)
+                if (ptsMismatch)
                 {
                     _logger.Warn($"Reparation de {repairTargets.Count}/{batch.Count} vignette(s) exacte(s) desynchronisee(s) ({Path.GetFileName(media.Path)}).");
                 }
 
                 var repairOptions = new ParallelOptions
                 {
-                    MaxDegreeOfParallelism = 2,
+                    MaxDegreeOfParallelism = 4,
                     CancellationToken = ct
                 };
 
@@ -819,7 +781,7 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
 
     private static string[] BuildDirectSingleFrameArgs(string mediaPath, double seekSec, int thumbHeight)
     {
-        string ssText = seekSec.ToString("0.###", CultureInfo.InvariantCulture);
+        string ssText = Math.Max(0.0, seekSec).ToString("0.####", CultureInfo.InvariantCulture);
         return
         [
             "-hide_banner",
@@ -828,13 +790,11 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             "-err_detect", "ignore_err",
             "-threads", "2",
             "-ss", ssText,
-            "-copyts",
             "-i", mediaPath,
             "-an",
             "-sn",
             "-dn",
             "-vf", $"scale={HoverThumbWidth}:{thumbHeight},showinfo",
-            "-vsync", "0",
             "-frames:v", "1",
             "-q:v", "3",
             "-f", "image2pipe",
@@ -846,10 +806,10 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
     private static string[] BuildWidePreSeekSingleFrameArgs(
         string mediaPath,
         double preSeekSec,
-        double absTargetSec,
+        double deltaTargetSec,
         int thumbHeight)
     {
-        var args = new List<string>(28)
+        var args = new List<string>(26)
         {
             "-hide_banner",
             "-y",
@@ -864,17 +824,14 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             args.Add(preSeekSec.ToString("0.###", CultureInfo.InvariantCulture));
         }
 
-        string absTargetText = absTargetSec.ToString("0.####", CultureInfo.InvariantCulture);
-        args.Add("-copyts");
+        string deltaText = Math.Max(0.0, deltaTargetSec).ToString("0.####", CultureInfo.InvariantCulture);
         args.Add("-i");
         args.Add(mediaPath);
         args.Add("-an");
         args.Add("-sn");
         args.Add("-dn");
         args.Add("-vf");
-        args.Add($"select='gte(t\\,{absTargetText})',scale={HoverThumbWidth}:{thumbHeight},showinfo");
-        args.Add("-vsync");
-        args.Add("0");
+        args.Add($"select='gte(t\\,{deltaText})',scale={HoverThumbWidth}:{thumbHeight},showinfo");
         args.Add("-frames:v");
         args.Add("1");
         args.Add("-q:v");
@@ -903,7 +860,6 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             "-sn",
             "-dn",
             "-vf", $"select='gte(t\\,{targetText})',scale={HoverThumbWidth}:{thumbHeight},showinfo",
-            "-vsync", "0",
             "-frames:v", "1",
             "-q:v", "3",
             "-f", "image2pipe",
@@ -915,8 +871,7 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
     private static string[] BuildSequentialBatchArgs(
         MediaInfo media,
         List<SequentialFrameTarget> batch,
-        double preSeek,
-        double fps)
+        double preSeek)
     {
         int thumbHeight = ComputeHoverThumbHeight(media);
 
@@ -929,15 +884,12 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             "-threads", "2"
         };
 
-        double halfFrame = 0.5 / fps;
-        double startOffset = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
-        string shiftedT = ThumbnailService.FormatShiftedTimeExpr(startOffset);
         string expr = "0";
         for (int i = batch.Count - 1; i >= 0; i--)
         {
-            double tVal = Math.Max(0.0, batch[i].ClampedSec - halfFrame);
-            string tText = tVal.ToString("0.####", CultureInfo.InvariantCulture);
-            expr = $"if(eq(ld(0)\\,{i})\\,if(gte({shiftedT}\\,{tText})\\,st(0\\,{i + 1})*0+1\\,0)\\,{expr})";
+            double deltaVal = Math.Max(0.0, batch[i].ClampedSec - preSeek);
+            string deltaText = deltaVal.ToString("0.####", CultureInfo.InvariantCulture);
+            expr = $"if(eq(ld(0)\\,{i})\\,if(gte(t\\,{deltaText})\\,st(0\\,{i + 1})*0+1\\,0)\\,{expr})";
         }
 
         string selectExpr = $"if(isnan(t)\\,0\\,{expr})";
@@ -948,7 +900,6 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
             args.Add(preSeek.ToString("0.###", CultureInfo.InvariantCulture));
         }
 
-        args.Add("-copyts");
         args.Add("-i");
         args.Add(media.Path);
         args.Add("-an");
@@ -956,8 +907,6 @@ public sealed class HoverThumbnailService : IHoverThumbnailService
         args.Add("-dn");
         args.Add("-vf");
         args.Add($"select='{selectExpr}',scale={HoverThumbWidth}:{thumbHeight},showinfo");
-        args.Add("-vsync");
-        args.Add("0");
         args.Add("-frames:v");
         args.Add(batch.Count.ToString(CultureInfo.InvariantCulture));
         args.Add("-q:v");

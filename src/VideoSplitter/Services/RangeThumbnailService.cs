@@ -80,18 +80,15 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         int rows = Math.Max(1, (int)Math.Ceiling(tileCount / (double)cols));
         int maxCells = cols * rows;
 
-        double startOffsetSeconds = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
-
         string tempDir = Path.Combine(Path.GetTempPath(), "VideoSplitter");
         Directory.CreateDirectory(tempDir);
         string tempFile = Path.Combine(tempDir, $"range_{Guid.NewGuid():N}.jpg");
 
         try
         {
-            double initialPreSeek = startSeconds <= 180.0 ? 0.0 : Math.Max(0.0, startSeconds - 12.0);
+            double initialPreSeek = clampedStart <= 12.0 ? 0.0 : Math.Max(0.0, clampedStart - 12.0);
             (bool ok, List<double> frameTimestamps, bool hasNonMonotonic) = await RunExtractPassAsync(
                 media,
-                startOffsetSeconds,
                 totalSec,
                 clampedStart,
                 clampedEnd,
@@ -102,7 +99,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                 rows,
                 maxCells,
                 seekStartOverride: initialPreSeek,
-                useCopyTs: true,
                 allowSkipNoKey: true,
                 tempFile,
                 ct).ConfigureAwait(false);
@@ -119,12 +115,11 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
 
             if ((!ok || hasNonMonotonic || missedStart || truncatedRange) && !hasNonMonotonic && initialPreSeek > 0.0)
             {
-                double widerPreSeek = Math.Max(0.0, startSeconds - 35.0);
+                double widerPreSeek = clampedStart <= 40.0 ? 0.0 : Math.Max(0.0, clampedStart - 35.0);
                 _logger.Warn($"Vignettes de zoom elargissement pre-seek ({clampedStart:F2}s - {clampedEnd:F2}s) : seekStart={widerPreSeek:F1}s.");
                 TryDeleteFile(tempFile);
                 (ok, frameTimestamps, hasNonMonotonic) = await RunExtractPassAsync(
                     media,
-                    startOffsetSeconds,
                     totalSec,
                     clampedStart,
                     clampedEnd,
@@ -135,7 +130,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                     rows,
                     maxCells,
                     seekStartOverride: widerPreSeek,
-                    useCopyTs: true,
                     allowSkipNoKey: false,
                     tempFile,
                     ct).ConfigureAwait(false);
@@ -151,13 +145,12 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                     && frameTimestamps.Count < tileCount * 0.5;
             }
 
-            if (!ok || hasNonMonotonic || missedStart || truncatedRange)
+            if ((!ok || hasNonMonotonic || missedStart || truncatedRange) && clampedEnd <= 60.0)
             {
-                _logger.Warn($"Anomalie detectee dans RangeThumbnailService ({clampedStart:F2}s - {clampedEnd:F2}s) ; relance normalisee sans -copyts.");
+                _logger.Warn($"Relance normalisee depuis t=0 pour RangeThumbnailService ({clampedStart:F2}s - {clampedEnd:F2}s).");
                 TryDeleteFile(tempFile);
                 (bool repairOk, List<double> repairTimestamps, _) = await RunExtractPassAsync(
                     media,
-                    startOffsetSeconds: 0.0,
                     totalSec,
                     clampedStart,
                     clampedEnd,
@@ -168,7 +161,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                     rows,
                     maxCells,
                     seekStartOverride: 0.0,
-                    useCopyTs: false,
                     allowSkipNoKey: false,
                     tempFile,
                     ct).ConfigureAwait(false);
@@ -224,7 +216,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
 
     private async Task<(bool Ok, List<double> Timestamps, bool HasNonMonotonic)> RunExtractPassAsync(
         MediaInfo media,
-        double startOffsetSeconds,
         double totalSec,
         double clampedStart,
         double clampedEnd,
@@ -235,14 +226,12 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         int rows,
         int maxCells,
         double seekStartOverride,
-        bool useCopyTs,
         bool allowSkipNoKey,
         string tempFile,
         CancellationToken ct)
     {
         string[] args = BuildArgs(
             media,
-            startOffsetSeconds,
             clampedStart,
             clampedEnd,
             span,
@@ -251,7 +240,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
             cols,
             rows,
             seekStartOverride,
-            useCopyTs,
             allowSkipNoKey,
             tempFile);
 
@@ -281,7 +269,7 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                 return;
             }
 
-            double absTime = useCopyTs ? (rawPts - startOffsetSeconds) : rawPts;
+            double absTime = seekStartOverride + rawPts;
             if (absTime < clampedStart - 0.5 && !loggedEarly)
             {
                 loggedEarly = true;
@@ -327,7 +315,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
 
     private static string[] BuildArgs(
         MediaInfo media,
-        double mediaStartOffsetSeconds,
         double startSeconds,
         double endSeconds,
         double spanSeconds,
@@ -336,7 +323,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         int cols,
         int rows,
         double seekStart,
-        bool useCopyTs,
         bool allowSkipNoKey,
         string outputPath)
     {
@@ -346,48 +332,36 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
             "-y",
             "-fflags", "+genpts+discardcorrupt",
             "-err_detect", "ignore_err",
-            "-threads", "2"
+            "-threads", "0"
         };
 
-        if (allowSkipNoKey && spanSeconds > 1800.0 && intervalSeconds >= 10.0)
+        if (allowSkipNoKey && spanSeconds > 600.0 && intervalSeconds >= 10.0)
         {
             args.Add("-skip_frame");
             args.Add("nokey");
         }
 
         double readMargin = Math.Min(1.0, intervalSeconds * 0.5);
-        double readDuration = (startSeconds - seekStart) + spanSeconds + readMargin;
+        double readDuration = Math.Max(0.5, (endSeconds - seekStart) + readMargin + 3.0);
         double effectiveFps = media.Fps > 0 && double.IsFinite(media.Fps) ? Math.Clamp(media.Fps, 1.0, 240.0) : 25.0;
         double halfTol = Math.Min(0.5 * intervalSeconds, 0.5 / effectiveFps);
         string halfTolExpr = halfTol.ToString("0.######", CultureInfo.InvariantCulture);
         string intervalExpr = intervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
-        double shiftBase = useCopyTs ? (mediaStartOffsetSeconds + startSeconds) : startSeconds;
+        double shiftBase = Math.Max(0.0, startSeconds - seekStart);
         string shiftedT = ThumbnailService.FormatShiftedTimeExpr(shiftBase);
         string maxSpanExpr = (spanSeconds + readMargin).ToString("0.######", CultureInfo.InvariantCulture);
         string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*lte({shiftedT}\\,{maxSpanExpr})*gte(max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))+1)*0+1\\,0))";
 
-        if (useCopyTs)
+        if (seekStart > 0.0)
         {
-            if (seekStart > 0.0)
-            {
-                args.Add("-ss");
-                args.Add(seekStart.ToString("0.###", CultureInfo.InvariantCulture));
-            }
-
-            args.Add("-t");
-            args.Add(readDuration.ToString("0.###", CultureInfo.InvariantCulture));
-            args.Add("-copyts");
-            args.Add("-i");
-            args.Add(media.Path);
-        }
-        else
-        {
-            args.Add("-i");
-            args.Add(media.Path);
-            args.Add("-to");
-            args.Add((endSeconds + readMargin).ToString("0.###", CultureInfo.InvariantCulture));
+            args.Add("-ss");
+            args.Add(seekStart.ToString("0.###", CultureInfo.InvariantCulture));
         }
 
+        args.Add("-t");
+        args.Add(readDuration.ToString("0.###", CultureInfo.InvariantCulture));
+        args.Add("-i");
+        args.Add(media.Path);
         args.Add("-an");
         args.Add("-sn");
         args.Add("-dn");
