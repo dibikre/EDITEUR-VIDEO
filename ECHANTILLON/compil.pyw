@@ -1,7 +1,7 @@
 """
 Video Compilation Tool
 ======================
-Sélectionne une vidéo, affiche ses vignettes (1 toutes les 20s, max 200px de large),
+Sélectionne une vidéo, affiche ses vignettes (1 toutes les 5s, max 100px de large),
 permet de définir des intervalles et créer une compilation.
 
 Dépendances : pip install Pillow PyQt6
@@ -44,9 +44,6 @@ SEL_MID    = "#2980b9"
 
 DEFAULT_VIDEO_DIR = r"C:\Users\msi\Videos\SCRIPTS\STC\C\complet\ANDRO\H264"
 
-OUTPUT_DIR = Path(DEFAULT_VIDEO_DIR) / "compilations"
-OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
 # Emplacements possibles de PotPlayer (le premier trouvé sera utilisé)
 POTPLAYER_CANDIDATES = [
     r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
@@ -56,8 +53,8 @@ POTPLAYER_CANDIDATES = [
 ]
 
 THUMB_INTERVAL = 5
-THUMB_W = 200
-COLUMNS = 8
+THUMB_W = 100
+COLUMNS = 14
 LOAD_THUMBNAILS = True
 MAX_THUMBS = 600
 
@@ -282,7 +279,7 @@ class ThumbCard(QFrame):
         self.ts = ts
         self.vid_idx = vid_idx
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedWidth(200)
+        self.setFixedWidth(THUMB_W)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -290,7 +287,7 @@ class ThumbCard(QFrame):
 
         self.img_lbl = QLabel()
         self.img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.img_lbl.setFixedWidth(200)
+        self.img_lbl.setFixedWidth(THUMB_W)
         self.img_lbl.setPixmap(pixmap)
         layout.addWidget(self.img_lbl)
 
@@ -368,7 +365,9 @@ class ConcatDialog(QDialog):
         init_dir = ""
         app = self.parent()
         if app and hasattr(app, 'last_dir'):
-            init_dir = os.path.join(app.last_dir, "compilations")
+            init_dir = os.path.join(app.last_dir, "compilation")
+            if not os.path.isdir(init_dir):
+                init_dir = os.path.join(app.last_dir, "compilations")
             if not os.path.isdir(init_dir):
                 init_dir = app.last_dir
                 
@@ -823,7 +822,8 @@ class VideoCompilationApp(QMainWindow):
         self.thumb_h: int = 45
         self.thumbnails: list[dict] = []
         self.intervals: list[dict] = []
-        self.temp_dir = os.path.join(DEFAULT_VIDEO_DIR, "_vidcomp_temp")
+        self.temp_dir = os.path.join(tempfile.gettempdir(), "vidcomp_temp")
+        self._thumb_dir = os.path.join(tempfile.gettempdir(), "vidcomp_thumbs")
         os.makedirs(self.temp_dir, exist_ok=True)
         self.loading = False
         self._proc_thumb = None
@@ -977,6 +977,14 @@ class VideoCompilationApp(QMainWindow):
         row1.addWidget(btn_toast)
 
         row1.addStretch()
+
+        self._btn_delete_loaded = self._btn(
+            "🗑  Supprimer les vidéos chargées",
+            self._delete_all_loaded_videos,
+            bg="#7f1d1d",
+        )
+        self._btn_delete_loaded.setVisible(False)
+        row1.addWidget(self._btn_delete_loaded)
 
         self._btn_compile = self._btn("🎬  Créer la compilation", self._create_compilation)
         self._btn_compile.setStyleSheet(f"QPushButton {{ background-color: {ACCENT}; }}")
@@ -1196,7 +1204,9 @@ class VideoCompilationApp(QMainWindow):
             "Tous les fichiers (*.*)",
         )
         if paths:
+            self._btn_delete_loaded.setVisible(False)
             self.video_paths = sorted(list(paths))
+            self.last_dir = os.path.dirname(self.video_paths[0])
             if len(self.video_paths) == 1:
                 self._lbl_video.setText(Path(self.video_paths[0]).name)
                 self._lbl_video.setStyleSheet(f"color: {TEXT_MAIN}; background: transparent;")
@@ -1222,20 +1232,28 @@ class VideoCompilationApp(QMainWindow):
             raise RuntimeError(f"ffprobe: durée vide pour {Path(path).name}\n{r.stderr[:200]}")
         return float(txt)
 
-    def _ffprobe_size(self, path: str) -> tuple[int, int]:
+    def _ffprobe_format_info(self, path: str) -> tuple[int, int, str, str]:
         import json as _json
         r = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=width,height", "-of", "json", path],
+             "-show_entries", "stream=width,height,codec_name,pix_fmt", "-of", "json", path],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=60, creationflags=_NO_WINDOW,
         )
         try:
             data = _json.loads(r.stdout)
             stream = data["streams"][0]
-            return int(stream["width"]), int(stream["height"])
+            vw = int(stream["width"])
+            vh = int(stream["height"])
+            codec = str(stream.get("codec_name") or "").lower()
+            pix_fmt = str(stream.get("pix_fmt") or "").lower()
+            return vw, vh, codec, pix_fmt
         except Exception:
-            return 1920, 1080  # fallback
+            return 1920, 1080, "", ""
+
+    def _ffprobe_size(self, path: str) -> tuple[int, int]:
+        vw, vh, _, _ = self._ffprobe_format_info(path)
+        return vw, vh
 
     # ──────────────── Chargement vignettes ────────────────
 
@@ -1261,8 +1279,19 @@ class VideoCompilationApp(QMainWindow):
                 f"Analyse vidéo {i+1}/{len(self.video_paths)}…", ORANGE))
             try:
                 dur = self._ffprobe_duration(path)
-                vw, vh = self._ffprobe_size(path)
-                self.video_infos.append({"path": path, "duration": dur, "w": vw, "h": vh})
+                vw, vh, codec, pix_fmt = self._ffprobe_format_info(path)
+                ext = Path(path).suffix.lower()
+                format_key = (vw, vh, codec, pix_fmt, ext)
+                self.video_infos.append({
+                    "path": path,
+                    "duration": dur,
+                    "w": vw,
+                    "h": vh,
+                    "codec": codec,
+                    "pix_fmt": pix_fmt,
+                    "ext": ext,
+                    "format_key": format_key,
+                })
                 self.total_duration += dur
             except Exception as e:
                 name = Path(path).name
@@ -1287,7 +1316,7 @@ class VideoCompilationApp(QMainWindow):
 
         self._ui(lambda: self._update_formats_ui())
 
-        thumb_dir = os.path.join(DEFAULT_VIDEO_DIR, "_thumbs")
+        thumb_dir = self._thumb_dir
         if os.path.exists(thumb_dir):
             shutil.rmtree(thumb_dir, ignore_errors=True)
         os.makedirs(thumb_dir, exist_ok=True)
@@ -1306,7 +1335,7 @@ class VideoCompilationApp(QMainWindow):
         video_params = []
         for info in self.video_infos:
             vw, vh, dur = info["w"], info["h"], info["duration"]
-            effective_w, effective_h = 200, -2
+            effective_w, effective_h = THUMB_W, -2
             expected = max(1, int(dur) // adapted_interval)
             total_overall_expected += expected
             video_params.append((adapted_interval, effective_w, effective_h, expected))
@@ -1472,15 +1501,15 @@ class VideoCompilationApp(QMainWindow):
             if is_first:
                 draw = ImageDraw.Draw(img)
                 try:
-                    font = ImageFont.truetype("arial.ttf", 30)
+                    font = ImageFont.truetype("arial.ttf", 15)
                 except OSError:
                     font = ImageFont.load_default()
-                r = 24
-                draw.ellipse([(2, 2), (2 + 2*r, 2 + 2*r)], fill="#e74c3c", outline="white", width=3)
+                r = 12
+                draw.ellipse([(2, 2), (2 + 2*r, 2 + 2*r)], fill="#e74c3c", outline="white", width=2)
                 text = str(vid_idx + 1)
                 bbox = draw.textbbox((0, 0), text, font=font)
                 tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-                draw.text((2 + r - tw/2, 2 + r - th/2 - 2), text, fill="white", font=font)
+                draw.text((2 + r - tw/2, 2 + r - th/2 - 1), text, fill="white", font=font)
 
             pixmap = pil_to_qpixmap(img)
         except Exception as e:
@@ -1831,6 +1860,8 @@ class VideoCompilationApp(QMainWindow):
         self._update_total_label()
         self._refresh_highlights()
         self._update_formats_ui()
+        if not self.video_paths:
+            self._btn_delete_loaded.setVisible(False)
 
     # ──────────────── Création de la compilation ────────────────
 
@@ -1842,95 +1873,185 @@ class VideoCompilationApp(QMainWindow):
             QMessageBox.warning(self, "Attention", "Ajoutez au moins un intervalle.")
             return
 
-        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        base = Path(self.video_paths[0]).stem
-        ext  = Path(self.video_paths[0]).suffix
-        if len(self.video_paths) > 1:
-            base += "_multi"
-        ts  = datetime.now().strftime("%Y%m%d_%H%M%S")
-        out = OUTPUT_DIR / f"{base}_{ts}{ext}"
+        # Regrouper les intervalles par format identique (quel que soit l'ordre)
+        grouped: dict[tuple, list[dict]] = {}
+        for iv in self.intervals:
+            vid_idx = iv["video_idx"]
+            info = self.video_infos[vid_idx]
+            fmt_key = info.get("format_key") or (
+                info.get("w", 0),
+                info.get("h", 0),
+                info.get("codec", ""),
+                info.get("pix_fmt", ""),
+                Path(info["path"]).suffix.lower(),
+            )
+            grouped.setdefault(fmt_key, []).append(iv)
+
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        multi_formats = len(grouped) > 1
+        jobs: list[tuple[list[dict], str]] = []
+
+        for fmt_key, group_ivs in grouped.items():
+            distinct_vids = list(dict.fromkeys(iv["video_idx"] for iv in group_ivs))
+            first_path = Path(self.video_infos[distinct_vids[0]]["path"])
+            output_dir = first_path.parent / "compilation"
+            output_dir.mkdir(parents=True, exist_ok=True)
+
+            base = first_path.stem
+            ext = first_path.suffix
+            if len(distinct_vids) > 1:
+                base += "_multi"
+            if multi_formats:
+                vw, vh = fmt_key[0], fmt_key[1]
+                codec = fmt_key[2]
+                fmt_tag = f"{vw}x{vh}_{codec}" if codec else f"{vw}x{vh}"
+                out = output_dir / f"{base}_{fmt_tag}_{ts}{ext}"
+            else:
+                out = output_dir / f"{base}_{ts}{ext}"
+
+            jobs.append((group_ivs, str(out)))
 
         self._btn_compile.setEnabled(False)
+        self._btn_delete_loaded.setVisible(False)
         self._set_status("Extraction des segments…", ORANGE)
-        threading.Thread(target=self._compile_thread, args=(str(out),), daemon=True).start()
+        threading.Thread(target=self._compile_thread, args=(jobs,), daemon=True).start()
 
-    def _compile_thread(self, output_path: str):
+    def _compile_thread(self, jobs: list[tuple[list[dict], str]]):
         try:
-            clips_dir = os.path.join(self.temp_dir, "clips")
-            os.makedirs(clips_dir, exist_ok=True)
-            clip_paths = []
-            total = len(self.intervals)
+            total_all = sum(len(group_ivs) for group_ivs, _ in jobs)
+            done_all = 0
+            output_paths: list[str] = []
 
-            for i, iv in enumerate(self.intervals):
-                self._ui(lambda i=i: self._set_status(f"Extraction segment {i+1}/{total}…", ORANGE))
-                vid_idx = iv["video_idx"]
-                v_path  = self.video_infos[vid_idx]["path"]
-                clip    = os.path.join(clips_dir, f"clip_{i:04d}{Path(v_path).suffix}")
-                dur     = iv["end_s"] - iv["start_s"]
+            for g_idx, (group_ivs, output_path) in enumerate(jobs):
+                clips_dir = os.path.join(self.temp_dir, f"clips_{g_idx}")
+                os.makedirs(clips_dir, exist_ok=True)
+                concat_file = os.path.join(self.temp_dir, f"concat_{g_idx}.txt")
+                clip_paths: list[str] = []
 
-                result = subprocess.run(
-                    ["ffmpeg", "-ss", str(iv["start_s"]), "-i", v_path,
-                     "-t", str(dur), "-map", "0", "-map_metadata", "0", "-c", "copy",
-                     "-avoid_negative_ts", "make_zero", "-reset_timestamps", "1",
-                     "-y", clip],
-                    capture_output=True, text=True, encoding="utf-8", errors="replace",
-                    timeout=600, creationflags=_NO_WINDOW,
-                )
-                if result.returncode != 0:
-                    raise RuntimeError(f"FFmpeg erreur segment {i+1}:\n{result.stderr[-500:]}")
-                clip_paths.append(clip)
+                try:
+                    for i, iv in enumerate(group_ivs):
+                        done_all += 1
+                        cur_done = done_all
+                        self._ui(lambda d=cur_done, t=total_all: self._set_status(
+                            f"Extraction segment {d}/{t}…", ORANGE))
+                        vid_idx = iv["video_idx"]
+                        v_path = self.video_infos[vid_idx]["path"]
+                        clip = os.path.join(clips_dir, f"clip_{i:04d}{Path(v_path).suffix}")
+                        dur = iv["end_s"] - iv["start_s"]
 
-            self._ui(lambda: self._set_status("Assemblage…", ORANGE))
-            concat_file = os.path.join(self.temp_dir, "concat.txt")
-            with open(concat_file, "w", encoding="utf-8") as f:
-                for cp in clip_paths:
-                    f.write(f"file '{cp.replace(chr(92), '/')}'\n")
+                        result = subprocess.run(
+                            ["ffmpeg", "-ss", str(iv["start_s"]), "-i", v_path,
+                             "-t", str(dur), "-map", "0", "-map_metadata", "0", "-c", "copy",
+                             "-avoid_negative_ts", "make_zero", "-reset_timestamps", "1",
+                             "-y", clip],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            timeout=600, creationflags=_NO_WINDOW,
+                        )
+                        if result.returncode != 0:
+                            raise RuntimeError(f"FFmpeg erreur segment {cur_done}:\n{result.stderr[-500:]}")
+                        clip_paths.append(clip)
 
-            result = subprocess.run(
-                ["ffmpeg", "-f", "concat", "-safe", "0", "-i", concat_file,
-                 "-map", "0", "-map_metadata", "0", "-c", "copy",
-                 "-fflags", "+genpts", "-avoid_negative_ts", "make_zero",
-                 "-y", output_path],
-                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=600, creationflags=_NO_WINDOW,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(f"FFmpeg concat erreur:\n{result.stderr[-500:]}")
+                    self._ui(lambda g=g_idx, n=len(jobs): self._set_status(
+                        f"Assemblage ({g+1}/{n})…" if n > 1 else "Assemblage…", ORANGE))
+                    with open(concat_file, "w", encoding="utf-8") as f:
+                        for cp in clip_paths:
+                            f.write(f"file '{cp.replace(chr(92), '/')}'\n")
 
-            self._ui(lambda: self._compile_success(output_path))
+                    result = subprocess.run(
+                        ["ffmpeg", "-f", "concat", "-safe", "0", "-i", concat_file,
+                         "-map", "0", "-map_metadata", "0", "-c", "copy",
+                         "-fflags", "+genpts", "-avoid_negative_ts", "make_zero",
+                         "-y", output_path],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=600, creationflags=_NO_WINDOW,
+                    )
+                    if result.returncode != 0:
+                        raise RuntimeError(f"FFmpeg concat erreur:\n{result.stderr[-500:]}")
+                    output_paths.append(output_path)
+                finally:
+                    shutil.rmtree(clips_dir, ignore_errors=True)
+                    if os.path.exists(concat_file):
+                        try:
+                            os.remove(concat_file)
+                        except OSError:
+                            pass
+
+            self._ui(lambda paths=output_paths: self._compile_success(paths))
 
         except Exception as exc:
             msg = str(exc)
             self._ui(lambda msg=msg: self._compile_error(msg))
 
-    def _compile_success(self, output_path: str):
+    def _compile_success(self, output_paths: list[str]):
         self._btn_compile.setEnabled(True)
 
-        compil_size = os.path.getsize(output_path) if os.path.exists(output_path) else 0
-        taille_txt = bytes_to_readable(compil_size)
+        total_size = sum(os.path.getsize(p) for p in output_paths if os.path.exists(p))
+        taille_txt = bytes_to_readable(total_size)
 
-        self._set_status(
-            f"✓ Compilation sauvegardée : {output_path}  •  {taille_txt}. Génération mosaïque...",
-            ORANGE
-        )
-        
-        def mosaic_worker():
-            try:
-                parent_dir = Path(output_path).parent.parent
-                custom_mosaic_dir = parent_dir / "mozaique"
-                self._create_mosaic_process(output_path, custom_mosaic_dir=custom_mosaic_dir)
-                self._ui(lambda: self._set_status(
-                    f"✓ Compilation et mosaïque prêtes : {output_path}  •  {taille_txt}", GREEN))
-            except Exception as exc:
-                msg = str(exc)
-                self._ui(lambda msg=msg: self._set_status(
-                    f"✓ Compilation OK ({taille_txt}), erreur mosaïque : {msg}", ORANGE))
-
-        threading.Thread(target=mosaic_worker, daemon=True).start()
+        if len(output_paths) == 1:
+            self._set_status(
+                f"✓ Compilation sauvegardée : {output_paths[0]}  •  {taille_txt}",
+                GREEN,
+            )
+        else:
+            dest_dir = str(Path(output_paths[0]).parent)
+            self._set_status(
+                f"✓ {len(output_paths)} compilations sauvegardées dans {dest_dir}  •  {taille_txt}",
+                GREEN,
+            )
 
         for p in self.video_paths:
             if p and os.path.exists(p) and p not in self._pending_delete:
                 self._pending_delete.append(p)
+
+        self._btn_delete_loaded.setVisible(bool(self.video_paths))
+
+    def _delete_all_loaded_videos(self):
+        if not self.video_paths:
+            self._btn_delete_loaded.setVisible(False)
+            return
+
+        count = len(self.video_paths)
+        reply = QMessageBox.question(
+            self,
+            "Supprimer les vidéos chargées",
+            f"Supprimer définitivement du disque les {count} vidéo(s) chargée(s) ?",
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        self._abort_thumbs = True
+        if self._proc_thumb and self._proc_thumb.poll() is None:
+            self._proc_thumb.kill()
+            self._proc_thumb = None
+        self.loading = False
+
+        paths_to_delete = list(self.video_paths)
+        for p in paths_to_delete:
+            if p in self._pending_delete:
+                self._pending_delete.remove(p)
+            if p and os.path.exists(p):
+                self._delete_with_retry(p)
+
+        self.video_paths.clear()
+        self.video_infos.clear()
+        self.intervals.clear()
+        self.thumbnails.clear()
+        self.total_duration = 0.0
+        self.total_size_bytes = 0
+        self._current_start_video_idx = -1
+
+        self._lb_intervals.clear()
+        self._update_total_label()
+        self._update_formats_ui()
+        self._lbl_video.setText("Aucune video selectionnee")
+        self._lbl_video.setStyleSheet(f"color: {TEXT_MUTED}; background: transparent;")
+        self._lbl_duration.setText("")
+        self._lbl_size.setText("")
+        self._progress_bar.setVisible(False)
+        self._btn_delete_loaded.setVisible(False)
+        self._show_empty_message("Ouvrez une vidéo pour voir les vignettes")
+        self._set_status(f"Suppression demandée pour {count} vidéo(s) chargée(s).", ORANGE)
 
     def _compile_error(self, msg: str):
         self._btn_compile.setEnabled(True)
@@ -1959,8 +2080,8 @@ class VideoCompilationApp(QMainWindow):
         self._abort_thumbs = True
         if self._proc_thumb and self._proc_thumb.poll() is None:
             self._proc_thumb.kill()
-        shutil.rmtree(os.path.join(DEFAULT_VIDEO_DIR, "_thumbs"), ignore_errors=True)
-        shutil.rmtree(os.path.join(DEFAULT_VIDEO_DIR, "_vidcomp_temp"), ignore_errors=True)
+        shutil.rmtree(self._thumb_dir, ignore_errors=True)
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
         event.accept()
 
 
