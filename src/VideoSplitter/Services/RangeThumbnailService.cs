@@ -203,14 +203,16 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
             "-threads", "2"
         };
 
-        if (spanSeconds > 600.0 && intervalSeconds >= 5.0)
+        if (spanSeconds > 1800.0 && intervalSeconds >= 10.0)
         {
             args.Add("-skip_frame");
             args.Add("nokey");
         }
 
-        double readDuration = spanSeconds + Math.Min(1.0, intervalSeconds * 0.5);
-        string ssText = startSeconds.ToString("0.###", CultureInfo.InvariantCulture);
+        bool isMpegStream = IsMpegTransportOrProgramStream(mediaPath);
+        double seekStart = isMpegStream ? Math.Max(0.0, startSeconds - 3.0) : startSeconds;
+        double readDuration = (startSeconds - seekStart) + spanSeconds + Math.Min(1.0, intervalSeconds * 0.5);
+        string ssText = seekStart.ToString("0.###", CultureInfo.InvariantCulture);
         string tText = readDuration.ToString("0.###", CultureInfo.InvariantCulture);
         string shiftedT = ThumbnailService.FormatShiftedTimeExpr(mediaStartOffsetSeconds + startSeconds);
         string intervalExpr = intervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
@@ -235,6 +237,17 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         args.Add(outputPath);
 
         return args.ToArray();
+    }
+
+    private static bool IsMpegTransportOrProgramStream(string path)
+    {
+        string ext = Path.GetExtension(path);
+        return ext.Equals(".ts", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".m2ts", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".mts", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".mpg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".mpeg", StringComparison.OrdinalIgnoreCase)
+            || ext.Equals(".vob", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool TryParseShowInfoPtsTime(string line, out double ptsTime)

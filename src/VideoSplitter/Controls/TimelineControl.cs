@@ -47,17 +47,24 @@ public sealed class TimelineControl : Control
     private static readonly Cursor HandCursor = new(StandardCursorType.Hand);
     private static readonly Cursor ResizeHorizontalCursor = new(StandardCursorType.SizeWestEast);
 
+    private readonly record struct FilmstripViewSignature(string MediaPath, double PixelsPerSecond, double ScrollOffsetSeconds, double Width);
+
     private readonly ThumbnailHoverPopup _hoverPopup = new();
     private readonly DispatcherTimer _edgeScrollTimer;
     private readonly DispatcherTimer _rangeRefreshTimer;
     private readonly DispatcherTimer _exactHoverTimer;
+    private readonly DispatcherTimer _exactFilmstripTimer;
     private readonly Dictionary<string, FormattedText> _labelCache = new(MaxFormattedTextCacheEntries);
     private readonly Dictionary<SegmentLabelKey, FormattedText> _segmentLabelCache = new(MaxFormattedTextCacheEntries);
 
     private CancellationTokenSource? _exactHoverCts;
     private Point _pendingHoverMousePos;
     private TimeSpan _pendingHoverTime;
+    private TimeSpan _inflightHoverTime;
     private long _exactHoverGeneration;
+    private CancellationTokenSource? _exactFilmstripCts;
+    private long _exactFilmstripGeneration;
+    private FilmstripViewSignature _lastFetchedFilmstripView;
 
     // Ressources graphiques immuables
     private IImmutableBrush _backgroundBrush = Brushes.Transparent;
@@ -226,7 +233,8 @@ public sealed class TimelineControl : Control
         SelectedSegmentIdProperty.Changed.AddClassHandler<TimelineControl>((c, _) => c.ScheduleRender());
         SelectedMarkerIndexProperty.Changed.AddClassHandler<TimelineControl>((c, _) => c.ScheduleRender());
         PendingSegmentStartProperty.Changed.AddClassHandler<TimelineControl>((c, _) => c.ScheduleRender());
-        MediaInfoProperty.Changed.AddClassHandler<TimelineControl>((c, _) => c.CancelPendingExactHover());
+        MediaInfoProperty.Changed.AddClassHandler<TimelineControl>((c, _) => c.HandleMediaInfoChanged());
+        HoverThumbnailServiceProperty.Changed.AddClassHandler<TimelineControl>((c, _) => c.HandleHoverServiceChanged());
     }
 
     public TimeSpan Duration
@@ -374,9 +382,15 @@ public sealed class TimelineControl : Control
 
         _exactHoverTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromMilliseconds(65)
+            Interval = TimeSpan.FromMilliseconds(45)
         };
         _exactHoverTimer.Tick += OnExactHoverTick;
+
+        _exactFilmstripTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(95)
+        };
+        _exactFilmstripTimer.Tick += OnExactFilmstripTick;
     }
 
     protected override Size MeasureOverride(Size availableSize)
@@ -408,6 +422,7 @@ public sealed class TimelineControl : Control
         _isAttached = false;
         _edgeScrollTimer.Stop();
         _rangeRefreshTimer.Stop();
+        CancelPendingExactFilmstrip();
         HideHoverPopup();
         CancelZoomAnimation();
         UnsubscribeRendering();
@@ -472,6 +487,7 @@ public sealed class TimelineControl : Control
     private void HandleDurationChanged()
     {
         CancelZoomAnimation();
+        CancelPendingExactFilmstrip();
         _rangeRefreshTimer.Stop();
         _hasRequestedRange = false;
         _followSuspendedUntilTick = 0;
@@ -480,6 +496,19 @@ public sealed class TimelineControl : Control
         UpdateRenderingSubscription();
         ScheduleRender();
         ViewportChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void HandleMediaInfoChanged()
+    {
+        CancelPendingExactHover();
+        CancelPendingExactFilmstrip();
+        ScheduleRender();
+    }
+
+    private void HandleHoverServiceChanged()
+    {
+        CancelPendingExactFilmstrip();
+        ScheduleRender();
     }
 
     private void HandlePositionChanged()
@@ -790,6 +819,7 @@ public sealed class TimelineControl : Control
         if (rawT >= 1.0)
         {
             _isZoomAnimating = false;
+            ScheduleRender();
             return;
         }
 
@@ -1124,6 +1154,8 @@ public sealed class TimelineControl : Control
     {
         IThumbnailProvider? provider = Thumbnails;
         IRangeThumbnailProvider? rangeProvider = RangeThumbnails;
+        MediaInfo? media = MediaInfo;
+        IHoverThumbnailService? hoverService = HoverThumbnailService;
         double tileWidth = GetFilmstripTileWidth();
 
         if (tileWidth <= 1.0)
@@ -1141,6 +1173,8 @@ public sealed class TimelineControl : Control
         int visibleTileCount = (int)Math.Ceiling(visibleMediaWidth / tileWidth) + 1;
         double offsetPx = offsetSeconds * pps;
         long firstTileIndex = Math.Max(0, (long)Math.Floor(offsetPx / tileWidth));
+        double maxExactDelta = GetMaxExactFrameDelta(media);
+        bool needsExactTileFetch = false;
 
         using (dc.PushClip(new Rect(0, FilmstripTop, visibleMediaWidth, FilmstripHeight)))
         {
@@ -1164,9 +1198,20 @@ public sealed class TimelineControl : Control
                 TimeSpan tileTime = TimeSpan.FromSeconds(timeSec);
                 var tileRect = new Rect(x, FilmstripTop, tileWidth, FilmstripHeight);
 
+                if (media is not null
+                    && hoverService is not null
+                    && hoverService.TryGetCachedFrame(media, tileTime) is { } exactBitmap)
+                {
+                    var exactSourceRect = new Rect(0, 0, exactBitmap.PixelSize.Width, exactBitmap.PixelSize.Height);
+                    dc.DrawImage(exactBitmap, exactSourceRect, tileRect);
+                    dc.DrawRectangle(null, _borderPen, tileRect);
+                    continue;
+                }
+
                 IImage? sheet = null;
                 Rect sourceRect = default;
                 bool hasTile = false;
+                bool spriteExactEnough = false;
 
                 bool preferRange = rangeProvider is not null
                     && rangeProvider.IsReady
@@ -1178,12 +1223,25 @@ public sealed class TimelineControl : Control
                     && sheet is not null)
                 {
                     hasTile = true;
+                    if (rangeProvider.TryGetTimestampForTime(tileTime, out double rangeFrameSec))
+                    {
+                        spriteExactEnough = Math.Abs(rangeFrameSec - timeSec) <= maxExactDelta;
+                    }
                 }
                 else if (provider is not null
                     && provider.TryGetThumbnailTile(provider.IndexForTime(tileTime), out sheet, out sourceRect)
                     && sheet is not null)
                 {
                     hasTile = true;
+                    if (provider.TryGetTimestampForTime(tileTime, out double baseFrameSec))
+                    {
+                        spriteExactEnough = Math.Abs(baseFrameSec - timeSec) <= maxExactDelta;
+                    }
+                }
+
+                if (!spriteExactEnough)
+                {
+                    needsExactTileFetch = true;
                 }
 
                 if (hasTile && sheet is not null)
@@ -1195,6 +1253,18 @@ public sealed class TimelineControl : Control
                 {
                     dc.DrawRectangle(_tilePlaceholderBrush, _borderPen, tileRect);
                 }
+            }
+        }
+
+        if (needsExactTileFetch
+            && media is not null
+            && hoverService is not null
+            && !_isZoomAnimating)
+        {
+            var viewSig = BuildFilmstripViewSignature(media.Path, pps, offsetSeconds, width);
+            if (!_lastFetchedFilmstripView.Equals(viewSig))
+            {
+                ScheduleExactFilmstripFetch();
             }
         }
     }
@@ -2054,14 +2124,15 @@ public sealed class TimelineControl : Control
             return;
         }
 
+        double maxSpriteDelta = GetMaxExactFrameDelta(media);
         bool spriteCloseEnough = false;
         if (useRange && rp!.TryGetTimestampForTime(time, out double rangeFrameSec))
         {
-            spriteCloseEnough = Math.Abs(rangeFrameSec - time.TotalSeconds) <= 0.045;
+            spriteCloseEnough = Math.Abs(rangeFrameSec - time.TotalSeconds) <= maxSpriteDelta;
         }
         else if (baseProvider is not null && baseProvider.TryGetTimestampForTime(time, out double baseFrameSec))
         {
-            spriteCloseEnough = Math.Abs(baseFrameSec - time.TotalSeconds) <= 0.045;
+            spriteCloseEnough = Math.Abs(baseFrameSec - time.TotalSeconds) <= maxSpriteDelta;
         }
 
         if (image is null || !spriteCloseEnough)
@@ -2082,13 +2153,18 @@ public sealed class TimelineControl : Control
 
     private void ScheduleExactHoverFetch()
     {
-        _exactHoverCts?.Cancel();
-        _exactHoverCts?.Dispose();
-        _exactHoverCts = null;
-        Interlocked.Increment(ref _exactHoverGeneration);
+        if (_exactHoverCts is not null && Math.Abs(_pendingHoverTime.TotalSeconds - _inflightHoverTime.TotalSeconds) > 0.05)
+        {
+            _exactHoverCts.Cancel();
+            _exactHoverCts.Dispose();
+            _exactHoverCts = null;
+            Interlocked.Increment(ref _exactHoverGeneration);
+        }
 
-        _exactHoverTimer.Stop();
-        _exactHoverTimer.Start();
+        if (!_exactHoverTimer.IsEnabled)
+        {
+            _exactHoverTimer.Start();
+        }
     }
 
     private void CancelPendingExactHover()
@@ -2109,12 +2185,24 @@ public sealed class TimelineControl : Control
         }
 
         TimeSpan targetTime = _pendingHoverTime;
+        if (hoverService.TryGetCachedFrame(media, targetTime) is { } cached)
+        {
+            _hoverPopup.Update(this, _pendingHoverMousePos, targetTime, cached, Duration);
+            return;
+        }
+
+        if (_exactHoverCts is not null && Math.Abs(targetTime.TotalSeconds - _inflightHoverTime.TotalSeconds) <= 0.05)
+        {
+            return;
+        }
+
         long generation = Interlocked.Increment(ref _exactHoverGeneration);
 
         _exactHoverCts?.Cancel();
         _exactHoverCts?.Dispose();
         var cts = new CancellationTokenSource();
         _exactHoverCts = cts;
+        _inflightHoverTime = targetTime;
 
         _ = FetchAndApplyExactHoverAsync(media, hoverService, targetTime, generation, cts);
     }
@@ -2126,17 +2214,28 @@ public sealed class TimelineControl : Control
         long generation,
         CancellationTokenSource cts)
     {
+        CancellationToken token = cts.Token;
         try
         {
             Bitmap? exactBitmap = await Task.Run(
-                () => hoverService.GetExactFrameAsync(media, targetTime, cts.Token),
-                cts.Token);
+                () => hoverService.GetExactFrameAsync(media, targetTime, token),
+                token);
+
+            if (Volatile.Read(ref _exactHoverGeneration) != generation)
+            {
+                return;
+            }
+
+            if (ReferenceEquals(_exactHoverCts, cts))
+            {
+                _exactHoverCts = null;
+                cts.Dispose();
+            }
 
             if (exactBitmap is null
-                || cts.IsCancellationRequested
+                || token.IsCancellationRequested
                 || !_isHovering
                 || !_isAttached
-                || Volatile.Read(ref _exactHoverGeneration) != generation
                 || !ReferenceEquals(MediaInfo, media))
             {
                 return;
@@ -2146,6 +2245,10 @@ public sealed class TimelineControl : Control
             {
                 _hoverPopup.Update(this, _pendingHoverMousePos, _pendingHoverTime, exactBitmap, Duration);
             }
+            else if (!_exactHoverTimer.IsEnabled)
+            {
+                _exactHoverTimer.Start();
+            }
         }
         catch (OperationCanceledException)
         {
@@ -2153,12 +2256,216 @@ public sealed class TimelineControl : Control
         }
     }
 
+    private void ScheduleExactFilmstripFetch()
+    {
+        if (!_isAttached || MediaInfo is null || HoverThumbnailService is null || Duration <= TimeSpan.Zero || _isZoomAnimating)
+        {
+            return;
+        }
+
+        Interlocked.Increment(ref _exactFilmstripGeneration);
+        _exactFilmstripCts?.Cancel();
+        _exactFilmstripCts?.Dispose();
+        _exactFilmstripCts = null;
+
+        _exactFilmstripTimer.Stop();
+        _exactFilmstripTimer.Start();
+    }
+
+    private void CancelPendingExactFilmstrip()
+    {
+        _exactFilmstripTimer.Stop();
+        Interlocked.Increment(ref _exactFilmstripGeneration);
+        _exactFilmstripCts?.Cancel();
+        _exactFilmstripCts?.Dispose();
+        _exactFilmstripCts = null;
+        _lastFetchedFilmstripView = default;
+    }
+
+    private void OnExactFilmstripTick(object? sender, EventArgs e)
+    {
+        _exactFilmstripTimer.Stop();
+
+        double totalSeconds = GetTotalSeconds();
+        double width = Bounds.Width;
+        double pps = PixelsPerSecond;
+        if (!_isAttached
+            || _isZoomAnimating
+            || totalSeconds <= 0
+            || width <= 0
+            || pps <= 0
+            || MediaInfo is not { } media
+            || HoverThumbnailService is not { } hoverService)
+        {
+            return;
+        }
+
+        double offsetSeconds = ScrollOffsetSeconds;
+        var viewSig = BuildFilmstripViewSignature(media.Path, pps, offsetSeconds, width);
+        if (_lastFetchedFilmstripView.Equals(viewSig))
+        {
+            return;
+        }
+
+        double tileWidth = GetFilmstripTileWidth();
+        if (tileWidth <= 1.0)
+        {
+            return;
+        }
+
+        double videoEndX = (totalSeconds - offsetSeconds) * pps;
+        double visibleMediaWidth = Math.Min(width, videoEndX);
+        if (visibleMediaWidth <= 0.0)
+        {
+            return;
+        }
+
+        int visibleTileCount = (int)Math.Ceiling(visibleMediaWidth / tileWidth) + 1;
+        double offsetPx = offsetSeconds * pps;
+        long firstTileIndex = Math.Max(0, (long)Math.Floor(offsetPx / tileWidth));
+        double maxExactDelta = GetMaxExactFrameDelta(media);
+
+        IThumbnailProvider? provider = Thumbnails;
+        IRangeThumbnailProvider? rangeProvider = RangeThumbnails;
+        var missingTimes = new List<TimeSpan>(visibleTileCount);
+
+        for (int i = 0; i < visibleTileCount; i++)
+        {
+            long tileIndex = firstTileIndex + i;
+            double x = (tileIndex * tileWidth) - offsetPx;
+            if (x >= visibleMediaWidth)
+            {
+                break;
+            }
+
+            double rawTimeSec = (x / pps) + offsetSeconds;
+            if (rawTimeSec >= totalSeconds)
+            {
+                break;
+            }
+
+            double timeSec = Math.Clamp(rawTimeSec, 0.0, totalSeconds);
+            TimeSpan tileTime = TimeSpan.FromSeconds(timeSec);
+
+            if (hoverService.TryGetCachedFrame(media, tileTime) is not null)
+            {
+                continue;
+            }
+
+            bool preferRange = rangeProvider is not null
+                && rangeProvider.IsReady
+                && rangeProvider.ContainsTime(timeSec)
+                && (provider is null || rangeProvider.Layout.IntervalSeconds <= provider.Layout.IntervalSeconds + 1e-6);
+
+            bool spriteExactEnough = false;
+            if (preferRange && rangeProvider!.TryGetTimestampForTime(tileTime, out double rangeFrameSec))
+            {
+                spriteExactEnough = Math.Abs(rangeFrameSec - timeSec) <= maxExactDelta;
+            }
+            else if (provider is not null && provider.TryGetTimestampForTime(tileTime, out double baseFrameSec))
+            {
+                spriteExactEnough = Math.Abs(baseFrameSec - timeSec) <= maxExactDelta;
+            }
+
+            if (!spriteExactEnough)
+            {
+                missingTimes.Add(tileTime);
+            }
+        }
+
+        _lastFetchedFilmstripView = viewSig;
+
+        if (missingTimes.Count == 0)
+        {
+            return;
+        }
+
+        long generation = Interlocked.Increment(ref _exactFilmstripGeneration);
+        _exactFilmstripCts?.Cancel();
+        _exactFilmstripCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _exactFilmstripCts = cts;
+
+        _ = FetchExactFilmstripTilesAsync(media, hoverService, missingTimes, generation, cts);
+    }
+
+    private async Task FetchExactFilmstripTilesAsync(
+        MediaInfo media,
+        IHoverThumbnailService hoverService,
+        List<TimeSpan> tileTimes,
+        long generation,
+        CancellationTokenSource cts)
+    {
+        CancellationToken outerToken = cts.Token;
+        try
+        {
+            var parallelOptions = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = 2,
+                CancellationToken = outerToken
+            };
+
+            await Parallel.ForEachAsync(tileTimes, parallelOptions, async (tileTime, token) =>
+            {
+                Bitmap? bitmap = await hoverService.GetExactFrameAsync(media, tileTime, token).ConfigureAwait(false);
+                if (bitmap is not null
+                    && !token.IsCancellationRequested
+                    && _isAttached
+                    && Volatile.Read(ref _exactFilmstripGeneration) == generation
+                    && ReferenceEquals(MediaInfo, media))
+                {
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (_isAttached && Volatile.Read(ref _exactFilmstripGeneration) == generation)
+                        {
+                            ScheduleRender();
+                        }
+                    }, DispatcherPriority.Render);
+                }
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Annulation normale lors du zoom, defilement ou changement de media.
+        }
+        finally
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (ReferenceEquals(_exactFilmstripCts, cts))
+                {
+                    _exactFilmstripCts = null;
+                    cts.Dispose();
+                }
+            });
+        }
+    }
+
+    private static double GetMaxExactFrameDelta(MediaInfo? media)
+    {
+        double fps = media is { Fps: > 0 } && double.IsFinite(media.Fps)
+            ? Math.Clamp(media.Fps, 1.0, 240.0)
+            : 30.0;
+        return Math.Min(0.018, 0.45 / fps);
+    }
+
+    private static FilmstripViewSignature BuildFilmstripViewSignature(string mediaPath, double pps, double offsetSeconds, double width)
+        => new(mediaPath, Math.Round(pps, 3), Math.Round(offsetSeconds, 3), Math.Round(width, 1));
+
     private double GetFilmstripTileWidth()
     {
         IThumbnailProvider? layoutSource = Thumbnails ?? (IThumbnailProvider?)RangeThumbnails;
-        return layoutSource is not null && layoutSource.Layout.ThumbHeight > 0
-            ? FilmstripHeight * layoutSource.Layout.ThumbWidth / layoutSource.Layout.ThumbHeight
-            : FilmstripHeight * (16.0 / 9.0);
+        if (layoutSource is not null && layoutSource.Layout.ThumbHeight > 0)
+        {
+            return FilmstripHeight * layoutSource.Layout.ThumbWidth / layoutSource.Layout.ThumbHeight;
+        }
+
+        if (MediaInfo is { Width: > 0, Height: > 0 } media)
+        {
+            return FilmstripHeight * media.Width / media.Height;
+        }
+
+        return FilmstripHeight * (16.0 / 9.0);
     }
 
     private void ScheduleRangeThumbnailRefresh()

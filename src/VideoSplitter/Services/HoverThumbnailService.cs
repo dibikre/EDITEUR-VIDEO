@@ -17,8 +17,8 @@ public interface IHoverThumbnailService : IDisposable
 public sealed class HoverThumbnailService : IHoverThumbnailService
 {
     private const int HoverThumbWidth = 240;
-    private const int MaxCacheEntries = 96;
-    private static readonly TimeSpan ExtractTimeout = TimeSpan.FromSeconds(4);
+    private const int MaxCacheEntries = 256;
+    private static readonly TimeSpan ExtractTimeout = TimeSpan.FromSeconds(5);
 
     private readonly record struct HoverCacheKey(string NormalizedPath, long FrameBucket);
 

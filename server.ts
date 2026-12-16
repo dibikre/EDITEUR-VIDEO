@@ -397,7 +397,14 @@ function runSingleExport(
     ];
 
     if (job.mode === 'fast') {
-      args.push('-c', 'copy', '-map', '0', '-avoid_negative_ts', 'make_zero');
+      args.push(
+        '-map', '0:v:0',
+        '-map', '0:a?',
+        '-sn', '-dn',
+        '-map_chapters', '-1',
+        '-c', 'copy',
+        '-avoid_negative_ts', 'make_zero',
+      );
     } else {
       args.push(
         '-c:v', 'libx264',
@@ -407,12 +414,18 @@ function runSingleExport(
         '-b:a', '192k',
         '-map', '0:v:0',
         '-map', '0:a?',
+        '-sn', '-dn',
+        '-map_chapters', '-1',
       );
     }
 
     const outExt = job.mode === 'precise' ? '.mp4' : session.ext;
     const format = outExt.replace('.', '').toLowerCase() || 'mp4';
-    args.push('-f', format === 'mkv' ? 'matroska' : format, '-progress', 'pipe:1', '-nostats', partPath);
+    const muxFormat = format === 'mkv' ? 'matroska' : format === 'mov' ? 'mov' : 'mp4';
+    if (muxFormat === 'mp4' || muxFormat === 'mov') {
+      args.push('-movflags', '+faststart');
+    }
+    args.push('-f', muxFormat, '-progress', 'pipe:1', '-nostats', partPath);
 
     segState.status = 'running';
     const startedAt = Date.now();
@@ -690,7 +703,13 @@ async function startServer(): Promise<void> {
     if (range) {
       const parts = range.replace(/bytes=/, '').split('-');
       const start = parseInt(parts[0] ?? '0', 10);
-      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      const rawEnd = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      const end = Math.min(fileSize - 1, Number.isFinite(rawEnd) ? rawEnd : fileSize - 1);
+      if (!Number.isFinite(start) || start < 0 || start >= fileSize || end < start) {
+        res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+        res.end();
+        return;
+      }
       const chunkSize = end - start + 1;
       const stream = fs.createReadStream(session.filePath, { start, end });
       res.writeHead(206, {

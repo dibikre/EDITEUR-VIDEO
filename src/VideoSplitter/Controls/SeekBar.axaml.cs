@@ -36,6 +36,7 @@ public partial class SeekBar : UserControl
     private CancellationTokenSource? _exactHoverCts;
     private Point _pendingHoverMousePos;
     private TimeSpan _pendingHoverTime;
+    private TimeSpan _inflightHoverTime;
     private long _exactHoverGeneration;
     private bool _isDragging;
     private bool _isHovering;
@@ -112,7 +113,7 @@ public partial class SeekBar : UserControl
         InitializeComponent();
         _exactHoverTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromMilliseconds(65)
+            Interval = TimeSpan.FromMilliseconds(45)
         };
         _exactHoverTimer.Tick += OnExactHoverTick;
         Unloaded += OnUnloaded;
@@ -340,14 +341,16 @@ public partial class SeekBar : UserControl
             return;
         }
 
+        double fps = media.Fps > 0 && double.IsFinite(media.Fps) ? Math.Clamp(media.Fps, 1.0, 240.0) : 30.0;
+        double maxSpriteDelta = Math.Min(0.018, 0.45 / fps);
         bool spriteCloseEnough = false;
         if (useRange && rp!.TryGetTimestampForTime(time, out double rangeFrameSec))
         {
-            spriteCloseEnough = Math.Abs(rangeFrameSec - time.TotalSeconds) <= 0.045;
+            spriteCloseEnough = Math.Abs(rangeFrameSec - time.TotalSeconds) <= maxSpriteDelta;
         }
         else if (baseProvider is not null && baseProvider.TryGetTimestampForTime(time, out double baseFrameSec))
         {
-            spriteCloseEnough = Math.Abs(baseFrameSec - time.TotalSeconds) <= 0.045;
+            spriteCloseEnough = Math.Abs(baseFrameSec - time.TotalSeconds) <= maxSpriteDelta;
         }
 
         if (image is null || !spriteCloseEnough)
@@ -368,13 +371,18 @@ public partial class SeekBar : UserControl
 
     private void ScheduleExactHoverFetch()
     {
-        _exactHoverCts?.Cancel();
-        _exactHoverCts?.Dispose();
-        _exactHoverCts = null;
-        Interlocked.Increment(ref _exactHoverGeneration);
+        if (_exactHoverCts is not null && Math.Abs(_pendingHoverTime.TotalSeconds - _inflightHoverTime.TotalSeconds) > 0.05)
+        {
+            _exactHoverCts.Cancel();
+            _exactHoverCts.Dispose();
+            _exactHoverCts = null;
+            Interlocked.Increment(ref _exactHoverGeneration);
+        }
 
-        _exactHoverTimer.Stop();
-        _exactHoverTimer.Start();
+        if (!_exactHoverTimer.IsEnabled)
+        {
+            _exactHoverTimer.Start();
+        }
     }
 
     private void CancelPendingExactHover()
@@ -395,12 +403,24 @@ public partial class SeekBar : UserControl
         }
 
         TimeSpan targetTime = _pendingHoverTime;
+        if (hoverService.TryGetCachedFrame(media, targetTime) is { } cached)
+        {
+            _hoverPopup.Update(this, _pendingHoverMousePos, targetTime, cached, Duration);
+            return;
+        }
+
+        if (_exactHoverCts is not null && Math.Abs(targetTime.TotalSeconds - _inflightHoverTime.TotalSeconds) <= 0.05)
+        {
+            return;
+        }
+
         long generation = Interlocked.Increment(ref _exactHoverGeneration);
 
         _exactHoverCts?.Cancel();
         _exactHoverCts?.Dispose();
         var cts = new CancellationTokenSource();
         _exactHoverCts = cts;
+        _inflightHoverTime = targetTime;
 
         _ = FetchAndApplyExactHoverAsync(media, hoverService, targetTime, generation, cts);
     }
@@ -412,17 +432,28 @@ public partial class SeekBar : UserControl
         long generation,
         CancellationTokenSource cts)
     {
+        CancellationToken token = cts.Token;
         try
         {
             Bitmap? exactBitmap = await Task.Run(
-                () => hoverService.GetExactFrameAsync(media, targetTime, cts.Token),
-                cts.Token);
+                () => hoverService.GetExactFrameAsync(media, targetTime, token),
+                token);
+
+            if (Volatile.Read(ref _exactHoverGeneration) != generation)
+            {
+                return;
+            }
+
+            if (ReferenceEquals(_exactHoverCts, cts))
+            {
+                _exactHoverCts = null;
+                cts.Dispose();
+            }
 
             if (exactBitmap is null
-                || cts.IsCancellationRequested
+                || token.IsCancellationRequested
                 || !_isHovering
                 || !IsEnabled
-                || Volatile.Read(ref _exactHoverGeneration) != generation
                 || !ReferenceEquals(MediaInfo, media))
             {
                 return;
@@ -431,6 +462,10 @@ public partial class SeekBar : UserControl
             if (Math.Abs(_pendingHoverTime.TotalSeconds - targetTime.TotalSeconds) <= 0.05)
             {
                 _hoverPopup.Update(this, _pendingHoverMousePos, _pendingHoverTime, exactBitmap, Duration);
+            }
+            else if (!_exactHoverTimer.IsEnabled)
+            {
+                _exactHoverTimer.Start();
             }
         }
         catch (OperationCanceledException)
