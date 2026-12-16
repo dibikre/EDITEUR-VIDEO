@@ -22,6 +22,7 @@ public sealed class ThumbnailStore : IThumbnailProvider
     private int _sheetGeneration;
     private int _lastIndex = -1;
     private CroppedBitmap? _lastCrop;
+    private bool _timestampsMonotonic = true;
     private bool _disposed;
 
     public SpriteSet Layout => Volatile.Read(ref _layout);
@@ -43,6 +44,7 @@ public sealed class ThumbnailStore : IThumbnailProvider
     public ThumbnailStore(SpriteSet layout, IThumbnailService thumbnailService, IAppLogger logger)
     {
         _layout = layout;
+        _timestampsMonotonic = IsMonotonicNonDecreasing(layout.FrameTimestamps, GetValidLimit(layout));
         _thumbnailService = thumbnailService;
         _logger = logger;
         int initialCount = Math.Max(1, layout.SheetCount);
@@ -81,6 +83,7 @@ public sealed class ThumbnailStore : IThumbnailProvider
             }
 
             Volatile.Write(ref _layout, finalLayout);
+            _timestampsMonotonic = IsMonotonicNonDecreasing(finalLayout.FrameTimestamps, GetValidLimit(finalLayout));
 
             if (_sheets.Length != newLength)
             {
@@ -201,12 +204,14 @@ public sealed class ThumbnailStore : IThumbnailProvider
                 {
                     SpriteSet current = _layout;
                     int newCount = Math.Max(current.Count, liveTimestamps.Count);
-                    Volatile.Write(ref _layout, current with
+                    SpriteSet updatedLayout = current with
                     {
                         Count = newCount,
                         ValidFrameCount = liveTimestamps.Count,
                         FrameTimestamps = liveTimestamps
-                    });
+                    };
+                    Volatile.Write(ref _layout, updatedLayout);
+                    _timestampsMonotonic = IsMonotonicNonDecreasing(liveTimestamps, Math.Min(GetValidLimit(updatedLayout), liveTimestamps.Count));
                 }
             }
         }
@@ -336,7 +341,7 @@ public sealed class ThumbnailStore : IThumbnailProvider
         }
 
         double targetSeconds = Math.Max(0.0, time.TotalSeconds);
-        return FindNearestFrameIndex(timestamps, validLimit, targetSeconds);
+        return FindNearestFrameIndex(timestamps, validLimit, targetSeconds, Volatile.Read(ref _timestampsMonotonic));
     }
 
     public bool TryGetTimestampForTime(TimeSpan time, out double frameSeconds)
@@ -354,16 +359,65 @@ public sealed class ThumbnailStore : IThumbnailProvider
             return false;
         }
 
-        int index = FindNearestFrameIndex(timestamps, validLimit, Math.Max(0.0, time.TotalSeconds));
+        int index = FindNearestFrameIndex(timestamps, validLimit, Math.Max(0.0, time.TotalSeconds), Volatile.Read(ref _timestampsMonotonic));
         frameSeconds = timestamps[Math.Clamp(index, 0, validLimit - 1)];
         return true;
     }
 
+    internal static bool IsMonotonicNonDecreasing(IReadOnlyList<double>? timestamps, int count)
+    {
+        if (timestamps is null || count <= 1)
+        {
+            return true;
+        }
+
+        int limit = Math.Min(count, timestamps.Count);
+        double prev = timestamps[0];
+        for (int i = 1; i < limit; i++)
+        {
+            double cur = timestamps[i];
+            if (cur < prev - 1e-6)
+            {
+                return false;
+            }
+
+            prev = cur;
+        }
+
+        return true;
+    }
+
     internal static int FindNearestFrameIndex(IReadOnlyList<double> timestamps, int count, double targetSeconds)
+        => FindNearestFrameIndex(timestamps, count, targetSeconds, IsMonotonicNonDecreasing(timestamps, count));
+
+    internal static int FindNearestFrameIndex(IReadOnlyList<double> timestamps, int count, double targetSeconds, bool isMonotonic)
     {
         if (count <= 1)
         {
             return 0;
+        }
+
+        int limit = Math.Min(count, timestamps.Count);
+        if (limit <= 1)
+        {
+            return 0;
+        }
+
+        if (!isMonotonic)
+        {
+            int bestIndex = 0;
+            double bestDiff = Math.Abs(timestamps[0] - targetSeconds);
+            for (int i = 1; i < limit; i++)
+            {
+                double diff = Math.Abs(timestamps[i] - targetSeconds);
+                if (diff < bestDiff)
+                {
+                    bestDiff = diff;
+                    bestIndex = i;
+                }
+            }
+
+            return bestIndex;
         }
 
         if (targetSeconds <= timestamps[0])
@@ -371,7 +425,7 @@ public sealed class ThumbnailStore : IThumbnailProvider
             return 0;
         }
 
-        int last = count - 1;
+        int last = limit - 1;
         if (targetSeconds >= timestamps[last])
         {
             return last;
@@ -419,7 +473,10 @@ public sealed class ThumbnailStore : IThumbnailProvider
             return null;
         }
 
-        int index = Math.Clamp(FindNearestFrameIndex(timestamps, validLimit, Math.Max(0.0, time.TotalSeconds)), 0, validLimit - 1);
+        int index = Math.Clamp(
+            FindNearestFrameIndex(timestamps, validLimit, Math.Max(0.0, time.TotalSeconds), Volatile.Read(ref _timestampsMonotonic)),
+            0,
+            validLimit - 1);
 
         if (index == _lastIndex && _lastCrop is not null)
         {

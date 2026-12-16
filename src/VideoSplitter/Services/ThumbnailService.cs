@@ -16,7 +16,7 @@ public sealed class ThumbnailService : IThumbnailService
     private const int GridRows = 10;
     private const int CellsPerSheet = GridColumns * GridRows;
     private const int MaxStderrLines = 20;
-    private const int CurrentMetaVersion = 8;
+    private const int CurrentMetaVersion = 9;
     private const double SkipFrameNoKeyThresholdSeconds = 1800.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -31,7 +31,9 @@ public sealed class ThumbnailService : IThumbnailService
         int DecodedFrames,
         int NonBlackFrames,
         int TrailingBlackFrames,
+        double FirstPtsSeconds,
         double LastPtsSeconds,
+        bool HasNonMonotonicPts,
         IReadOnlyList<double> FrameTimestamps,
         string StderrTail);
 
@@ -233,39 +235,114 @@ public sealed class ThumbnailService : IThumbnailService
     {
         SheetsReset?.Invoke(this, new ThumbnailSheetsResetEventArgs(layout.Directory));
 
-        FfmpegPassStats pass = await RunFfmpegPassAsync(
-            media, layout, lowPriority, progress, ct).ConfigureAwait(false);
+        FfmpegPassStats pass1 = await RunFfmpegPassAsync(
+            media, layout, lowPriority, useCopyTs: true, allowSkipNoKey: true, progress, ct).ConfigureAwait(false);
 
-        if (pass.ExitCode != 0 || pass.SheetsProduced == 0)
+        if (ShouldRunRepairPass(media, layout, pass1, out string reason))
         {
+            _logger.Warn(
+                $"Anomalie detectee lors de l'extraction des vignettes ({Path.GetFileName(media.Path)}) : {reason}. Relance normalisee sans -copyts.");
+            SheetsReset?.Invoke(this, new ThumbnailSheetsResetEventArgs(layout.Directory));
+
+            FfmpegPassStats pass2 = await RunFfmpegPassAsync(
+                media, layout, lowPriority, useCopyTs: false, allowSkipNoKey: false, progress, ct).ConfigureAwait(false);
+
+            if (pass2.ExitCode == 0 && pass2.SheetsProduced > 0 && pass2.DecodedFrames > 0)
+            {
+                return pass2;
+            }
+
+            string tail = !string.IsNullOrWhiteSpace(pass2.StderrTail) ? pass2.StderrTail : pass1.StderrTail;
             throw new InvalidOperationException(
-                $"FFmpeg a echoue (code {pass.ExitCode}) lors de la generation des vignettes. Dernieres lignes stderr : {pass.StderrTail}");
+                $"FFmpeg a echoue lors de la passe de correction (code {pass2.ExitCode}) pour les vignettes. Dernieres lignes stderr : {tail}");
         }
 
-        return pass;
+        return pass1;
+    }
+
+    private static bool ShouldRunRepairPass(
+        MediaInfo media,
+        SpriteSet layout,
+        FfmpegPassStats pass,
+        out string reason)
+    {
+        if (pass.ExitCode != 0 || pass.SheetsProduced == 0 || pass.DecodedFrames == 0)
+        {
+            reason = $"echec FFmpeg (code {pass.ExitCode}, {pass.SheetsProduced} feuille(s), {pass.DecodedFrames} image(s))";
+            return true;
+        }
+
+        if (pass.HasNonMonotonicPts)
+        {
+            reason = "horodatages PTS non monotones (reinitialisation ou coupure)";
+            return true;
+        }
+
+        if (double.IsFinite(pass.FirstPtsSeconds) && pass.FirstPtsSeconds < -0.25)
+        {
+            reason = $"premier PTS negatif ({pass.FirstPtsSeconds:F2}s)";
+            return true;
+        }
+
+        double totalSeconds = Math.Max(0.1, media.Duration.TotalSeconds);
+        double effectiveVideoDuration = media.VideoDuration > TimeSpan.Zero
+            ? Math.Min(totalSeconds, media.VideoDuration.TotalSeconds)
+            : totalSeconds;
+
+        if (!media.HasAudio
+            && effectiveVideoDuration >= 4.0
+            && double.IsFinite(pass.FirstPtsSeconds)
+            && pass.FirstPtsSeconds > Math.Max(1.0, effectiveVideoDuration * 0.08))
+        {
+            reason = $"decalage initial sans piste audio ({pass.FirstPtsSeconds:F2}s)";
+            return true;
+        }
+
+        if (effectiveVideoDuration >= 4.0
+            && pass.LastPtsSeconds < effectiveVideoDuration * 0.78
+            && pass.DecodedFrames < layout.Count * 0.75)
+        {
+            reason = $"couverture incomplete ({pass.LastPtsSeconds:F1}s / {effectiveVideoDuration:F1}s)";
+            return true;
+        }
+
+        if (totalSeconds > SkipFrameNoKeyThresholdSeconds && pass.DecodedFrames < layout.Count * 0.5)
+        {
+            reason = $"trop peu de keyframes capturees ({pass.DecodedFrames}/{layout.Count})";
+            return true;
+        }
+
+        reason = string.Empty;
+        return false;
     }
 
     private async Task<FfmpegPassStats> RunFfmpegPassAsync(
         MediaInfo media,
         SpriteSet layout,
         bool lowPriority,
+        bool useCopyTs,
+        bool allowSkipNoKey,
         IProgress<double>? progress,
         CancellationToken ct)
     {
         PrepareEmptyDirectory(layout.Directory);
 
-        string[] args = BuildFfmpegArguments(media, layout, lowPriority);
+        string[] args = BuildFfmpegArguments(media, layout, lowPriority, useCopyTs, allowSkipNoKey);
         var stderrLines = new Queue<string>(MaxStderrLines + 1);
         object stderrLock = new();
         double totalSeconds = Math.Max(0.1, media.Duration.TotalSeconds);
         double totalMicros = totalSeconds * 1_000_000.0;
-        double startOffsetSeconds = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
+        double startOffsetSeconds = useCopyTs && double.IsFinite(media.StartTime.TotalSeconds)
+            ? media.StartTime.TotalSeconds
+            : 0.0;
         long startOffsetMicros = (long)Math.Round(startOffsetSeconds * 1_000_000.0);
 
         int decodedFrames = 0;
         int nonBlackFrames = 0;
         int trailingBlackFrames = 0;
+        double firstPtsSeconds = double.NaN;
         double lastPtsSeconds = 0.0;
+        bool hasNonMonotonicPts = false;
         var frameTimestamps = new List<double>(layout.Count + 8);
         object timestampsLock = new();
         bool loggedNonMonotonic = false;
@@ -350,16 +427,28 @@ public sealed class ThumbnailService : IThumbnailService
 
                     lock (timestampsLock)
                     {
-                        if (frameTimestamps.Count > 0 && relativePts < frameTimestamps[^1] && !loggedNonMonotonic)
+                        if (frameTimestamps.Count == 0)
                         {
-                            loggedNonMonotonic = true;
-                            _logger.Warn($"PTS non monotone detecte lors de la generation des vignettes ({Path.GetFileName(media.Path)} : {relativePts:F3}s < {frameTimestamps[^1]:F3}s).");
+                            firstPtsSeconds = relativePts;
+                        }
+                        else
+                        {
+                            double prevPts = frameTimestamps[^1];
+                            if (relativePts < prevPts - 0.05)
+                            {
+                                hasNonMonotonicPts = true;
+                            }
+
+                            if (relativePts < prevPts && !loggedNonMonotonic)
+                            {
+                                loggedNonMonotonic = true;
+                                _logger.Warn($"PTS non monotone detecte lors de la generation des vignettes ({Path.GetFileName(media.Path)} : {relativePts:F3}s < {prevPts:F3}s).");
+                            }
                         }
 
                         frameTimestamps.Add(relativePts);
+                        lastPtsSeconds = relativePts;
                     }
-
-                    lastPtsSeconds = relativePts;
 
                     if (isSolidBlack)
                     {
@@ -456,13 +545,25 @@ public sealed class ThumbnailService : IThumbnailService
             stderrTail = string.Join(" | ", stderrLines);
         }
 
+        double finalFirstPts;
+        double finalLastPts;
+        bool finalNonMonotonic;
+        lock (timestampsLock)
+        {
+            finalFirstPts = firstPtsSeconds;
+            finalLastPts = lastPtsSeconds;
+            finalNonMonotonic = hasNonMonotonicPts;
+        }
+
         return new FfmpegPassStats(
             ExitCode: exitCode,
             SheetsProduced: finalSheetCount,
             DecodedFrames: Volatile.Read(ref decodedFrames),
             NonBlackFrames: Volatile.Read(ref nonBlackFrames),
             TrailingBlackFrames: Volatile.Read(ref trailingBlackFrames),
-            LastPtsSeconds: lastPtsSeconds,
+            FirstPtsSeconds: finalFirstPts,
+            LastPtsSeconds: finalLastPts,
+            HasNonMonotonicPts: finalNonMonotonic,
             FrameTimestamps: finalTimestampsSnapshot,
             StderrTail: stderrTail);
     }
@@ -529,7 +630,12 @@ public sealed class ThumbnailService : IThumbnailService
             && double.IsFinite(value);
     }
 
-    private static string[] BuildFfmpegArguments(MediaInfo media, SpriteSet layout, bool lowPriority)
+    private static string[] BuildFfmpegArguments(
+        MediaInfo media,
+        SpriteSet layout,
+        bool lowPriority,
+        bool useCopyTs,
+        bool allowSkipNoKey)
     {
         var args = new List<string>(24)
         {
@@ -541,7 +647,7 @@ public sealed class ThumbnailService : IThumbnailService
             "ignore_err"
         };
 
-        if (media.Duration.TotalSeconds > SkipFrameNoKeyThresholdSeconds)
+        if (allowSkipNoKey && media.Duration.TotalSeconds > SkipFrameNoKeyThresholdSeconds)
         {
             args.Add("-skip_frame");
             args.Add("nokey");
@@ -550,7 +656,9 @@ public sealed class ThumbnailService : IThumbnailService
         args.Add("-threads");
         args.Add(lowPriority ? "1" : "2");
 
-        double startOffset = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
+        double startOffset = useCopyTs && double.IsFinite(media.StartTime.TotalSeconds)
+            ? media.StartTime.TotalSeconds
+            : 0.0;
         double effectiveFps = media.Fps > 0 && double.IsFinite(media.Fps) ? Math.Clamp(media.Fps, 1.0, 240.0) : 25.0;
         double halfTol = Math.Min(0.5 * layout.IntervalSeconds, 0.5 / effectiveFps);
         string halfTolExpr = halfTol.ToString("0.######", CultureInfo.InvariantCulture);
@@ -559,7 +667,11 @@ public sealed class ThumbnailService : IThumbnailService
         string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))+1)*0+1\\,0))";
         string outputPattern = Path.Combine(layout.Directory, "sprite_%03d.jpg");
 
-        args.Add("-copyts");
+        if (useCopyTs)
+        {
+            args.Add("-copyts");
+        }
+
         args.Add("-i");
         args.Add(media.Path);
         args.Add("-an");

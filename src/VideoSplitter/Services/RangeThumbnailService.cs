@@ -88,75 +88,99 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
 
         try
         {
-            string[] args = BuildArgs(media, startOffsetSeconds, clampedStart, span, intervalSeconds, thumbHeight, cols, rows, tempFile);
-            int decodedCount = 0;
-            var frameTimestamps = new List<double>(maxCells);
-            bool loggedEarly = false;
-            bool loggedOutOfRange = false;
-            bool loggedNonMonotonic = false;
+            double initialPreSeek = startSeconds <= 180.0 ? 0.0 : Math.Max(0.0, startSeconds - 12.0);
+            (bool ok, List<double> frameTimestamps, bool hasNonMonotonic) = await RunExtractPassAsync(
+                media,
+                startOffsetSeconds,
+                totalSec,
+                clampedStart,
+                clampedEnd,
+                span,
+                intervalSeconds,
+                thumbHeight,
+                cols,
+                rows,
+                maxCells,
+                seekStartOverride: initialPreSeek,
+                useCopyTs: true,
+                allowSkipNoKey: true,
+                tempFile,
+                ct).ConfigureAwait(false);
 
-            void HandleStderr(string line)
+            bool missedStart = ok
+                && initialPreSeek > 0.0
+                && frameTimestamps.Count > 0
+                && frameTimestamps[0] > clampedStart + Math.Max(1.0, intervalSeconds * 2.5);
+            bool truncatedRange = ok
+                && span >= 4.0
+                && frameTimestamps.Count > 0
+                && frameTimestamps[^1] < clampedStart + (span * 0.5)
+                && frameTimestamps.Count < tileCount * 0.5;
+
+            if ((!ok || hasNonMonotonic || missedStart || truncatedRange) && !hasNonMonotonic && initialPreSeek > 0.0)
             {
-                if (!line.Contains("Parsed_showinfo", StringComparison.Ordinal)
-                    || !line.Contains("mean:[", StringComparison.Ordinal))
-                {
-                    return;
-                }
+                double widerPreSeek = Math.Max(0.0, startSeconds - 35.0);
+                _logger.Warn($"Vignettes de zoom elargissement pre-seek ({clampedStart:F2}s - {clampedEnd:F2}s) : seekStart={widerPreSeek:F1}s.");
+                TryDeleteFile(tempFile);
+                (ok, frameTimestamps, hasNonMonotonic) = await RunExtractPassAsync(
+                    media,
+                    startOffsetSeconds,
+                    totalSec,
+                    clampedStart,
+                    clampedEnd,
+                    span,
+                    intervalSeconds,
+                    thumbHeight,
+                    cols,
+                    rows,
+                    maxCells,
+                    seekStartOverride: widerPreSeek,
+                    useCopyTs: true,
+                    allowSkipNoKey: false,
+                    tempFile,
+                    ct).ConfigureAwait(false);
 
-                if (!TryParseShowInfoPtsTime(line, out double rawPts))
-                {
-                    return;
-                }
-
-                int count = Interlocked.Increment(ref decodedCount);
-                if (count > maxCells)
-                {
-                    return;
-                }
-
-                double absTime = rawPts - startOffsetSeconds;
-                if (absTime < clampedStart - 0.5 && !loggedEarly)
-                {
-                    loggedEarly = true;
-                    _logger.Warn($"Tuile de zoom recue avant le debut demande ({absTime:F3}s < {clampedStart:F3}s) ; conservee pour garder l'alignement 1:1.");
-                }
-
-                if ((absTime < -0.05 || absTime > totalSec + 0.05) && !loggedOutOfRange)
-                {
-                    loggedOutOfRange = true;
-                    _logger.Warn($"PTS hors plage detecte dans RangeThumbnailService ({absTime:F3}s, duree={totalSec:F3}s).");
-                }
-
-                if (frameTimestamps.Count > 0 && absTime < frameTimestamps[^1] && !loggedNonMonotonic)
-                {
-                    loggedNonMonotonic = true;
-                    _logger.Warn($"PTS non monotone detecte dans RangeThumbnailService ({absTime:F3}s < {frameTimestamps[^1]:F3}s).");
-                }
-
-                frameTimestamps.Add(absTime);
+                missedStart = ok
+                    && widerPreSeek > 0.0
+                    && frameTimestamps.Count > 0
+                    && frameTimestamps[0] > clampedStart + Math.Max(1.0, intervalSeconds * 2.5);
+                truncatedRange = ok
+                    && span >= 4.0
+                    && frameTimestamps.Count > 0
+                    && frameTimestamps[^1] < clampedStart + (span * 0.5)
+                    && frameTimestamps.Count < tileCount * 0.5;
             }
 
-            CommandResult result = await Cli.Wrap(_ffmpegPath)
-                .WithArguments(args)
-                .WithValidation(CommandResultValidation.None)
-                .WithStandardErrorPipe(PipeTarget.ToDelegate(HandleStderr))
-                .ExecuteAsync(ct, CancellationToken.None)
-                .ConfigureAwait(false);
-
-            ct.ThrowIfCancellationRequested();
-
-            if (result.ExitCode != 0 || !File.Exists(tempFile))
+            if (!ok || hasNonMonotonic || missedStart || truncatedRange)
             {
-                return null;
+                _logger.Warn($"Anomalie detectee dans RangeThumbnailService ({clampedStart:F2}s - {clampedEnd:F2}s) ; relance normalisee sans -copyts.");
+                TryDeleteFile(tempFile);
+                (bool repairOk, List<double> repairTimestamps, _) = await RunExtractPassAsync(
+                    media,
+                    startOffsetSeconds: 0.0,
+                    totalSec,
+                    clampedStart,
+                    clampedEnd,
+                    span,
+                    intervalSeconds,
+                    thumbHeight,
+                    cols,
+                    rows,
+                    maxCells,
+                    seekStartOverride: 0.0,
+                    useCopyTs: false,
+                    allowSkipNoKey: false,
+                    tempFile,
+                    ct).ConfigureAwait(false);
+
+                if (repairOk && repairTimestamps.Count > 0)
+                {
+                    ok = true;
+                    frameTimestamps = repairTimestamps;
+                }
             }
 
-            var fi = new FileInfo(tempFile);
-            if (fi.Length <= 0)
-            {
-                return null;
-            }
-
-            if (frameTimestamps.Count == 0)
+            if (!ok || frameTimestamps.Count == 0)
             {
                 _logger.Warn($"Vignettes de zoom ignorees ({clampedStart:F2}s - {clampedEnd:F2}s) : aucun timestamp showinfo valide.");
                 return null;
@@ -198,18 +222,125 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         }
     }
 
+    private async Task<(bool Ok, List<double> Timestamps, bool HasNonMonotonic)> RunExtractPassAsync(
+        MediaInfo media,
+        double startOffsetSeconds,
+        double totalSec,
+        double clampedStart,
+        double clampedEnd,
+        double span,
+        double intervalSeconds,
+        int thumbHeight,
+        int cols,
+        int rows,
+        int maxCells,
+        double seekStartOverride,
+        bool useCopyTs,
+        bool allowSkipNoKey,
+        string tempFile,
+        CancellationToken ct)
+    {
+        string[] args = BuildArgs(
+            media,
+            startOffsetSeconds,
+            clampedStart,
+            clampedEnd,
+            span,
+            intervalSeconds,
+            thumbHeight,
+            cols,
+            rows,
+            seekStartOverride,
+            useCopyTs,
+            allowSkipNoKey,
+            tempFile);
+
+        int decodedCount = 0;
+        var frameTimestamps = new List<double>(maxCells);
+        bool loggedEarly = false;
+        bool loggedOutOfRange = false;
+        bool loggedNonMonotonic = false;
+        bool hasNonMonotonic = false;
+
+        void HandleStderr(string line)
+        {
+            if (!line.Contains("Parsed_showinfo", StringComparison.Ordinal)
+                || !line.Contains("mean:[", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            if (!TryParseShowInfoPtsTime(line, out double rawPts))
+            {
+                return;
+            }
+
+            int count = Interlocked.Increment(ref decodedCount);
+            if (count > maxCells)
+            {
+                return;
+            }
+
+            double absTime = useCopyTs ? (rawPts - startOffsetSeconds) : rawPts;
+            if (absTime < clampedStart - 0.5 && !loggedEarly)
+            {
+                loggedEarly = true;
+                _logger.Warn($"Tuile de zoom recue avant le debut demande ({absTime:F3}s < {clampedStart:F3}s) ; conservee pour garder l'alignement 1:1.");
+            }
+
+            if ((absTime < -0.05 || absTime > totalSec + 0.05) && !loggedOutOfRange)
+            {
+                loggedOutOfRange = true;
+                _logger.Warn($"PTS hors plage detecte dans RangeThumbnailService ({absTime:F3}s, duree={totalSec:F3}s).");
+            }
+
+            if (frameTimestamps.Count > 0 && absTime < frameTimestamps[^1] - 0.05)
+            {
+                hasNonMonotonic = true;
+                if (!loggedNonMonotonic)
+                {
+                    loggedNonMonotonic = true;
+                    _logger.Warn($"PTS non monotone detecte dans RangeThumbnailService ({absTime:F3}s < {frameTimestamps[^1]:F3}s).");
+                }
+            }
+
+            frameTimestamps.Add(absTime);
+        }
+
+        CommandResult result = await Cli.Wrap(_ffmpegPath)
+            .WithArguments(args)
+            .WithValidation(CommandResultValidation.None)
+            .WithStandardErrorPipe(PipeTarget.ToDelegate(HandleStderr))
+            .ExecuteAsync(ct, CancellationToken.None)
+            .ConfigureAwait(false);
+
+        ct.ThrowIfCancellationRequested();
+
+        if (result.ExitCode != 0 || !File.Exists(tempFile))
+        {
+            return (false, frameTimestamps, hasNonMonotonic);
+        }
+
+        var fi = new FileInfo(tempFile);
+        return (fi.Length > 0 && frameTimestamps.Count > 0, frameTimestamps, hasNonMonotonic);
+    }
+
     private static string[] BuildArgs(
         MediaInfo media,
         double mediaStartOffsetSeconds,
         double startSeconds,
+        double endSeconds,
         double spanSeconds,
         double intervalSeconds,
         int thumbHeight,
         int cols,
         int rows,
+        double seekStart,
+        bool useCopyTs,
+        bool allowSkipNoKey,
         string outputPath)
     {
-        var args = new List<string>(24)
+        var args = new List<string>(28)
         {
             "-hide_banner",
             "-y",
@@ -218,33 +349,45 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
             "-threads", "2"
         };
 
-        if (spanSeconds > 1800.0 && intervalSeconds >= 10.0)
+        if (allowSkipNoKey && spanSeconds > 1800.0 && intervalSeconds >= 10.0)
         {
             args.Add("-skip_frame");
             args.Add("nokey");
         }
 
-        bool sequentialFromStart = startSeconds <= 180.0;
-        double seekStart = sequentialFromStart ? 0.0 : Math.Max(0.0, startSeconds - 5.0);
-        double readDuration = (startSeconds - seekStart) + spanSeconds + Math.Min(1.0, intervalSeconds * 0.5);
+        double readMargin = Math.Min(1.0, intervalSeconds * 0.5);
+        double readDuration = (startSeconds - seekStart) + spanSeconds + readMargin;
         double effectiveFps = media.Fps > 0 && double.IsFinite(media.Fps) ? Math.Clamp(media.Fps, 1.0, 240.0) : 25.0;
         double halfTol = Math.Min(0.5 * intervalSeconds, 0.5 / effectiveFps);
         string halfTolExpr = halfTol.ToString("0.######", CultureInfo.InvariantCulture);
         string intervalExpr = intervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
-        string shiftedT = ThumbnailService.FormatShiftedTimeExpr(mediaStartOffsetSeconds + startSeconds);
-        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))+1)*0+1\\,0))";
+        double shiftBase = useCopyTs ? (mediaStartOffsetSeconds + startSeconds) : startSeconds;
+        string shiftedT = ThumbnailService.FormatShiftedTimeExpr(shiftBase);
+        string maxSpanExpr = (spanSeconds + readMargin).ToString("0.######", CultureInfo.InvariantCulture);
+        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*lte({shiftedT}\\,{maxSpanExpr})*gte(max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))+1)*0+1\\,0))";
 
-        if (seekStart > 0.0)
+        if (useCopyTs)
         {
-            args.Add("-ss");
-            args.Add(seekStart.ToString("0.###", CultureInfo.InvariantCulture));
+            if (seekStart > 0.0)
+            {
+                args.Add("-ss");
+                args.Add(seekStart.ToString("0.###", CultureInfo.InvariantCulture));
+            }
+
+            args.Add("-t");
+            args.Add(readDuration.ToString("0.###", CultureInfo.InvariantCulture));
+            args.Add("-copyts");
+            args.Add("-i");
+            args.Add(media.Path);
+        }
+        else
+        {
+            args.Add("-i");
+            args.Add(media.Path);
+            args.Add("-to");
+            args.Add((endSeconds + readMargin).ToString("0.###", CultureInfo.InvariantCulture));
         }
 
-        args.Add("-t");
-        args.Add(readDuration.ToString("0.###", CultureInfo.InvariantCulture));
-        args.Add("-copyts");
-        args.Add("-i");
-        args.Add(media.Path);
         args.Add("-an");
         args.Add("-sn");
         args.Add("-dn");
@@ -306,6 +449,7 @@ public sealed class RangeThumbnailStrip : IRangeThumbnailProvider
     private Bitmap? _sheet;
     private int _lastIndex = -1;
     private CroppedBitmap? _lastCrop;
+    private readonly bool _timestampsMonotonic;
     private bool _disposed;
 
     public SpriteSet Layout { get; }
@@ -325,6 +469,10 @@ public sealed class RangeThumbnailStrip : IRangeThumbnailProvider
         _sheet = sheet;
         RangeStartSeconds = rangeStartSeconds;
         RangeEndSeconds = rangeEndSeconds;
+        int limit = layout.FrameTimestamps is { Count: > 0 } ts
+            ? Math.Min(Math.Max(1, Math.Min(layout.ValidFrameCount, layout.Count)), ts.Count)
+            : 0;
+        _timestampsMonotonic = ThumbnailStore.IsMonotonicNonDecreasing(layout.FrameTimestamps, limit);
     }
 
     public bool ContainsTime(double seconds)
@@ -341,7 +489,7 @@ public sealed class RangeThumbnailStrip : IRangeThumbnailProvider
         }
 
         int limit = Math.Min(Math.Max(1, Math.Min(Layout.ValidFrameCount, Layout.Count)), timestamps.Count);
-        return limit > 0 ? ThumbnailStore.FindNearestFrameIndex(timestamps, limit, time.TotalSeconds) : 0;
+        return limit > 0 ? ThumbnailStore.FindNearestFrameIndex(timestamps, limit, time.TotalSeconds, _timestampsMonotonic) : 0;
     }
 
     public bool TryGetTimestampForTime(TimeSpan time, out double frameSeconds)
@@ -358,7 +506,7 @@ public sealed class RangeThumbnailStrip : IRangeThumbnailProvider
             return false;
         }
 
-        int index = ThumbnailStore.FindNearestFrameIndex(timestamps, limit, time.TotalSeconds);
+        int index = ThumbnailStore.FindNearestFrameIndex(timestamps, limit, time.TotalSeconds, _timestampsMonotonic);
         frameSeconds = timestamps[Math.Clamp(index, 0, limit - 1)];
         return true;
     }

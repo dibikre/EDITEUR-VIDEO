@@ -65,6 +65,7 @@ public sealed class TimelineControl : Control
     private CancellationTokenSource? _exactFilmstripCts;
     private long _exactFilmstripGeneration;
     private FilmstripViewSignature _lastFetchedFilmstripView;
+    private FilmstripViewSignature _scheduledFilmstripView;
 
     // Ressources graphiques immuables
     private IImmutableBrush _backgroundBrush = Brushes.Transparent;
@@ -1264,7 +1265,7 @@ public sealed class TimelineControl : Control
             var viewSig = BuildFilmstripViewSignature(media.Path, pps, offsetSeconds, width);
             if (!_lastFetchedFilmstripView.Equals(viewSig))
             {
-                ScheduleExactFilmstripFetch();
+                ScheduleExactFilmstripFetch(viewSig);
             }
         }
     }
@@ -2256,13 +2257,19 @@ public sealed class TimelineControl : Control
         }
     }
 
-    private void ScheduleExactFilmstripFetch()
+    private void ScheduleExactFilmstripFetch(FilmstripViewSignature viewSig)
     {
         if (!_isAttached || MediaInfo is null || HoverThumbnailService is null || Duration <= TimeSpan.Zero || _isZoomAnimating)
         {
             return;
         }
 
+        if (_scheduledFilmstripView.Equals(viewSig) && (_exactFilmstripTimer.IsEnabled || _exactFilmstripCts is not null))
+        {
+            return;
+        }
+
+        _scheduledFilmstripView = viewSig;
         Interlocked.Increment(ref _exactFilmstripGeneration);
         _exactFilmstripCts?.Cancel();
         _exactFilmstripCts?.Dispose();
@@ -2280,6 +2287,7 @@ public sealed class TimelineControl : Control
         _exactFilmstripCts?.Dispose();
         _exactFilmstripCts = null;
         _lastFetchedFilmstripView = default;
+        _scheduledFilmstripView = default;
     }
 
     private void OnExactFilmstripTick(object? sender, EventArgs e)

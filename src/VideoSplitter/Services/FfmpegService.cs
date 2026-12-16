@@ -109,6 +109,11 @@ public sealed class FfmpegService : IFfmpegService
 
         var stopwatch = Stopwatch.StartNew();
         double startTimeSeconds = media.StartTime.TotalSeconds;
+        double frameStep = media.Fps > 0 && double.IsFinite(media.Fps) ? 1.0 / Math.Clamp(media.Fps, 1.0, 240.0) : 0.04;
+        double resetThreshold = Math.Max(2.0, frameStep * 12.0);
+        double ptsUnwrapOffset = 0.0;
+        double maxRawPtsSeen = double.NegativeInfinity;
+        bool loggedPtsReset = false;
         var rawKeyframes = new List<double>();
         var stderrLines = new Queue<string>(MaxStderrLines + 1);
         object stderrLock = new();
@@ -126,24 +131,43 @@ public sealed class FfmpegService : IFfmpegService
                 return;
             }
 
-            ReadOnlySpan<char> flagsSpan = line.AsSpan(commaIndex + 1).Trim();
-            if (flagsSpan.IndexOf('K') < 0)
-            {
-                return;
-            }
-
             ReadOnlySpan<char> ptsSpan = line.AsSpan(0, commaIndex).Trim();
             if (ptsSpan.Equals("N/A", StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }
 
-            if (double.TryParse(ptsSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double pts)
-                && double.IsFinite(pts))
+            if (!double.TryParse(ptsSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double rawPts)
+                || !double.IsFinite(rawPts))
             {
-                double adjusted = Math.Max(0.0, pts - startTimeSeconds);
-                rawKeyframes.Add(adjusted);
+                return;
             }
+
+            if (double.IsFinite(maxRawPtsSeen) && rawPts < maxRawPtsSeen - resetThreshold)
+            {
+                double jumpDelta = (maxRawPtsSeen - rawPts) + frameStep;
+                ptsUnwrapOffset += jumpDelta;
+                if (!loggedPtsReset)
+                {
+                    loggedPtsReset = true;
+                    _logger.Warn($"Reinitialisation PTS detectee dans les paquets keyframes ({Path.GetFileName(path)} : {rawPts:F3}s apres {maxRawPtsSeen:F3}s, decalage applique=+{ptsUnwrapOffset:F3}s).");
+                }
+
+                maxRawPtsSeen = rawPts;
+            }
+            else if (!double.IsFinite(maxRawPtsSeen) || rawPts > maxRawPtsSeen)
+            {
+                maxRawPtsSeen = rawPts;
+            }
+
+            ReadOnlySpan<char> flagsSpan = line.AsSpan(commaIndex + 1).Trim();
+            if (flagsSpan.IndexOf('K') < 0)
+            {
+                return;
+            }
+
+            double adjusted = Math.Max(0.0, (rawPts + ptsUnwrapOffset) - startTimeSeconds);
+            rawKeyframes.Add(adjusted);
         }
 
         void HandleStderrLine(string line)
@@ -561,7 +585,12 @@ public sealed class FfmpegService : IFfmpegService
 
         string? videoStartText = GetString(vs, "start_time");
         double videoStartTimeSeconds = ParseFiniteDoubleOrDefault(videoStartText);
-        if (!hasFormatStartTime && !string.IsNullOrWhiteSpace(videoStartText))
+        if (!hasAudio && !string.IsNullOrWhiteSpace(videoStartText))
+        {
+            // Sans piste audio, la premiere image video est l'origine temporelle de lecture.
+            startTimeSeconds = videoStartTimeSeconds;
+        }
+        else if (!hasFormatStartTime && !string.IsNullOrWhiteSpace(videoStartText))
         {
             startTimeSeconds = videoStartTimeSeconds;
         }
@@ -573,8 +602,25 @@ public sealed class FfmpegService : IFfmpegService
         }
 
         double streamDurationSeconds = ParsePositiveDouble(GetString(vs, "duration"));
+        int nbFrames = GetInt(vs, "nb_frames");
+        if (nbFrames <= 0)
+        {
+            nbFrames = GetInt(vs, "nb_read_frames");
+        }
+
+        double estimatedFramesDuration = nbFrames > 0 && fps > 0 ? nbFrames / fps : 0;
+
         if (durationSeconds <= 0)
         {
+            durationSeconds = streamDurationSeconds > 0 ? streamDurationSeconds : estimatedFramesDuration;
+        }
+        else if (startTimeSeconds > 0.25
+            && streamDurationSeconds > 0
+            && durationSeconds > startTimeSeconds
+            && Math.Abs((durationSeconds - startTimeSeconds) - streamDurationSeconds) <= 0.5)
+        {
+            // Certains conteneurs (MP4/MOV/MKV/WebM) incluent start_time dans format.duration.
+            _logger.Warn($"Duree conteneur incluant start_time corrigee ({Path.GetFileName(path)}) : {durationSeconds:F3}s -> {streamDurationSeconds:F3}s (start_time={startTimeSeconds:F3}s)");
             durationSeconds = streamDurationSeconds;
         }
         else if (startTimeSeconds > 0
@@ -586,6 +632,20 @@ public sealed class FfmpegService : IFfmpegService
         {
             // Dans Matroska/WebM, ffprobe rapporte parfois format.duration = start_time + duree reelle.
             durationSeconds -= startTimeSeconds;
+        }
+        else if (!hasAudio
+            && streamDurationSeconds > 0
+            && Math.Abs(streamDurationSeconds - durationSeconds) > 0.5)
+        {
+            _logger.Warn($"Ecart duree conteneur/video sans audio corrige ({Path.GetFileName(path)}) : conteneur={durationSeconds:F3}s -> video={streamDurationSeconds:F3}s");
+            durationSeconds = streamDurationSeconds;
+        }
+        else if (hasAudio
+            && streamDurationSeconds > 0
+            && durationSeconds > streamDurationSeconds + 1.0
+            && videoStartTimeSeconds <= startTimeSeconds + 0.2)
+        {
+            _logger.Warn($"Piste audio plus longue que la video ({Path.GetFileName(path)}) : conteneur={durationSeconds:F3}s, flux video={streamDurationSeconds:F3}s");
         }
 
         if (durationSeconds <= 0)
@@ -603,7 +663,9 @@ public sealed class FfmpegService : IFfmpegService
             AudioCodec: audioCodec,
             HasAudio: hasAudio,
             StartTime: TimeSpan.FromSeconds(startTimeSeconds),
-            IsVariableFrameRate: isVariableFrameRate);
+            IsVariableFrameRate: isVariableFrameRate,
+            VideoStartTime: TimeSpan.FromSeconds(videoStartTimeSeconds),
+            VideoDuration: streamDurationSeconds > 0 ? TimeSpan.FromSeconds(streamDurationSeconds) : TimeSpan.Zero);
     }
 
     private static string? GetString(JsonElement element, string propertyName)

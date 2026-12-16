@@ -1040,11 +1040,33 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         }
 
         long lengthMs = e.Length;
+        long openGen = Volatile.Read(ref _openGeneration);
         Dispatcher.UIThread.Post(() =>
         {
-            if (!_disposed && Duration <= TimeSpan.Zero)
+            if (_disposed || Volatile.Read(ref _openGeneration) != openGen)
             {
-                Duration = TimeSpan.FromMilliseconds(lengthMs);
+                return;
+            }
+
+            TimeSpan vlcDuration = TimeSpan.FromMilliseconds(lengthMs);
+            if (Duration <= TimeSpan.Zero)
+            {
+                Duration = vlcDuration;
+                return;
+            }
+
+            double currentSec = Duration.TotalSeconds;
+            double vlcSec = vlcDuration.TotalSeconds;
+            if (Math.Abs(vlcSec - currentSec) > 1.0)
+            {
+                _logger.Warn($"Ecart de duree ffprobe ({currentSec:F3}s) vs LibVLC ({vlcSec:F3}s) pour {Path.GetFileName(MediaInfo?.Path ?? string.Empty)}");
+
+                // Si ffprobe a retourne une duree conteneur manifestement tronquee (ex. reinitialisation PTS dans un flux TS),
+                // aligner l'axe temporel sur la duree de lecture reelle de LibVLC.
+                if (vlcSec > currentSec * 1.35 && lengthMs >= 500)
+                {
+                    Duration = vlcDuration;
+                }
             }
         });
     }
