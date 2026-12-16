@@ -548,12 +548,28 @@ public sealed class FfmpegService : IFfmpegService
 
         double durationSeconds = 0;
         double startTimeSeconds = 0;
+        bool hasFormatStartTime = false;
         string? formatName = null;
         if (root.TryGetProperty("format", out JsonElement formatElement))
         {
             durationSeconds = ParsePositiveDouble(GetString(formatElement, "duration"));
-            startTimeSeconds = ParseFiniteDoubleOrDefault(GetString(formatElement, "start_time"));
+            string? formatStartText = GetString(formatElement, "start_time");
+            hasFormatStartTime = !string.IsNullOrWhiteSpace(formatStartText);
+            startTimeSeconds = ParseFiniteDoubleOrDefault(formatStartText);
             formatName = GetString(formatElement, "format_name");
+        }
+
+        string? videoStartText = GetString(vs, "start_time");
+        double videoStartTimeSeconds = ParseFiniteDoubleOrDefault(videoStartText);
+        if (!hasFormatStartTime && !string.IsNullOrWhiteSpace(videoStartText))
+        {
+            startTimeSeconds = videoStartTimeSeconds;
+        }
+        else if (hasFormatStartTime
+            && !string.IsNullOrWhiteSpace(videoStartText)
+            && Math.Abs(videoStartTimeSeconds - startTimeSeconds) > 0.05)
+        {
+            _logger.Warn($"Decalage start_time detecte ({Path.GetFileName(path)}) : conteneur={startTimeSeconds:F3}s, flux video={videoStartTimeSeconds:F3}s");
         }
 
         double streamDurationSeconds = ParsePositiveDouble(GetString(vs, "duration"));

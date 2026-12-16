@@ -16,7 +16,7 @@ public sealed class ThumbnailService : IThumbnailService
     private const int GridRows = 10;
     private const int CellsPerSheet = GridColumns * GridRows;
     private const int MaxStderrLines = 20;
-    private const int CurrentMetaVersion = 7;
+    private const int CurrentMetaVersion = 8;
     private const double SkipFrameNoKeyThresholdSeconds = 1800.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -114,13 +114,18 @@ public sealed class ThumbnailService : IThumbnailService
         try
         {
             FfmpegPassStats stats = await GenerateSpritesWithFallbackAsync(media, layout, lowPriority, progress, ct).ConfigureAwait(false);
-            int validFrames = stats.DecodedFrames > 0 ? stats.DecodedFrames : layout.Count;
+            if (stats.FrameTimestamps.Count == 0)
+            {
+                throw new InvalidOperationException("Aucun horodatage d'image n'a ete recupere depuis FFmpeg.");
+            }
+
+            int validFrames = stats.DecodedFrames > 0 ? stats.DecodedFrames : stats.FrameTimestamps.Count;
             SpriteSet finalLayout = layout with
             {
                 Count = validFrames,
                 SheetCount = stats.SheetsProduced,
                 ValidFrameCount = validFrames,
-                FrameTimestamps = stats.FrameTimestamps.Count > 0 ? stats.FrameTimestamps : null
+                FrameTimestamps = stats.FrameTimestamps
             };
 
             await WriteMetadataAsync(media, finalLayout, ct).ConfigureAwait(false);
@@ -209,7 +214,17 @@ public sealed class ThumbnailService : IThumbnailService
         }
     }
 
-    private async Task<FfmpegPassStats> GenerateSpritesWithFallbackAsync(
+    private Task<FfmpegPassStats> GenerateSpritesWithFallbackAsync(
+        MediaInfo media,
+        SpriteSet layout,
+        bool lowPriority,
+        IProgress<double>? progress,
+        CancellationToken ct)
+    {
+        return RunSpritesPassAsync(media, layout, lowPriority, progress, ct);
+    }
+
+    private async Task<FfmpegPassStats> RunSpritesPassAsync(
         MediaInfo media,
         SpriteSet layout,
         bool lowPriority,
@@ -218,95 +233,28 @@ public sealed class ThumbnailService : IThumbnailService
     {
         SheetsReset?.Invoke(this, new ThumbnailSheetsResetEventArgs(layout.Directory));
 
-        bool usedNoKey = media.Duration.TotalSeconds > SkipFrameNoKeyThresholdSeconds;
-        FfmpegPassStats pass1 = await RunFfmpegPassAsync(
-            media, layout, useHwAccel: true, lowPriority, progress, ct).ConfigureAwait(false);
+        FfmpegPassStats pass = await RunFfmpegPassAsync(
+            media, layout, lowPriority, progress, ct).ConfigureAwait(false);
 
-        if (IsPass1Acceptable(pass1, media, layout, usedNoKey, out string reason))
-        {
-            return pass1;
-        }
-
-        _logger.Warn(
-            $"FFmpeg vignettes avec -hwaccel auto rejete ({reason}). Nouvelle tentative en decodage logiciel CPU. Stderr : {pass1.StderrTail}");
-
-        SheetsReset?.Invoke(this, new ThumbnailSheetsResetEventArgs(layout.Directory));
-        progress?.Report(0.0);
-
-        FfmpegPassStats pass2 = await RunFfmpegPassAsync(
-            media, layout, useHwAccel: false, lowPriority, progress, ct).ConfigureAwait(false);
-
-        if (pass2.ExitCode != 0 || pass2.SheetsProduced == 0)
-        {
-            throw new InvalidOperationException(
-                $"FFmpeg a echoue (code {pass2.ExitCode}) lors de la generation des vignettes. Dernieres lignes stderr : {pass2.StderrTail}");
-        }
-
-        return pass2;
-    }
-
-    private static bool IsPass1Acceptable(
-        FfmpegPassStats pass,
-        MediaInfo media,
-        SpriteSet layout,
-        bool usedNoKey,
-        out string reason)
-    {
         if (pass.ExitCode != 0 || pass.SheetsProduced == 0)
         {
-            reason = $"code {pass.ExitCode}, {pass.SheetsProduced} feuille(s)";
-            return false;
+            throw new InvalidOperationException(
+                $"FFmpeg a echoue (code {pass.ExitCode}) lors de la generation des vignettes. Dernieres lignes stderr : {pass.StderrTail}");
         }
 
-        if (usedNoKey)
-        {
-            double expectedCoverage = Math.Max(0.0, media.Duration.TotalSeconds - Math.Max(30.0, layout.IntervalSeconds * 4.0));
-            if (pass.DecodedFrames > 0
-                && pass.DecodedFrames < Math.Max(1, layout.Count - 2)
-                && pass.LastPtsSeconds < expectedCoverage)
-            {
-                reason = $"couverture keyframes incomplete ({pass.LastPtsSeconds:F1}s/{media.Duration.TotalSeconds:F1}s)";
-                return false;
-            }
-        }
-        else
-        {
-            if (pass.SheetsProduced < layout.SheetCount)
-            {
-                reason = $"feuilles incompletes ({pass.SheetsProduced}/{layout.SheetCount})";
-                return false;
-            }
-
-            if (pass.DecodedFrames > 0 && pass.DecodedFrames < Math.Max(1, layout.Count - 2))
-            {
-                reason = $"images decodees incompletes ({pass.DecodedFrames}/{layout.Count})";
-                return false;
-            }
-        }
-
-        if (pass.NonBlackFrames > 0
-            && pass.TrailingBlackFrames >= 5
-            && pass.TrailingBlackFrames >= pass.DecodedFrames / 3)
-        {
-            reason = $"suite d'images noires suspecte ({pass.TrailingBlackFrames}/{pass.DecodedFrames})";
-            return false;
-        }
-
-        reason = string.Empty;
-        return true;
+        return pass;
     }
 
     private async Task<FfmpegPassStats> RunFfmpegPassAsync(
         MediaInfo media,
         SpriteSet layout,
-        bool useHwAccel,
         bool lowPriority,
         IProgress<double>? progress,
         CancellationToken ct)
     {
         PrepareEmptyDirectory(layout.Directory);
 
-        string[] args = BuildFfmpegArguments(media, layout, useHwAccel, lowPriority);
+        string[] args = BuildFfmpegArguments(media, layout, lowPriority);
         var stderrLines = new Queue<string>(MaxStderrLines + 1);
         object stderrLock = new();
         double totalSeconds = Math.Max(0.1, media.Duration.TotalSeconds);
@@ -319,6 +267,16 @@ public sealed class ThumbnailService : IThumbnailService
         int trailingBlackFrames = 0;
         double lastPtsSeconds = 0.0;
         var frameTimestamps = new List<double>(layout.Count + 8);
+        object timestampsLock = new();
+        bool loggedNonMonotonic = false;
+
+        double[] SnapshotTimestamps()
+        {
+            lock (timestampsLock)
+            {
+                return frameTimestamps.ToArray();
+            }
+        }
 
         int emittedSheets = 0;
         using var pollCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -332,7 +290,7 @@ public sealed class ThumbnailService : IThumbnailService
                 {
                     while (!ct.IsCancellationRequested && File.Exists(GetSheetPath(layout.Directory, emittedSheets + 1)))
                     {
-                        SheetReady?.Invoke(this, new ThumbnailSheetReadyEventArgs(layout.Directory, emittedSheets));
+                        SheetReady?.Invoke(this, new ThumbnailSheetReadyEventArgs(layout.Directory, emittedSheets, SnapshotTimestamps()));
                         emittedSheets++;
                     }
                 }
@@ -368,6 +326,8 @@ public sealed class ThumbnailService : IThumbnailService
             }
         }
 
+        bool loggedOutOfRange = false;
+
         void HandleStderrLine(string line)
         {
             if (string.IsNullOrWhiteSpace(line))
@@ -381,14 +341,25 @@ public sealed class ThumbnailService : IThumbnailService
                 {
                     int currentCount = Interlocked.Increment(ref decodedFrames);
                     double relativePts = ptsTime - startOffsetSeconds;
-                    double normalizedPts = Math.Clamp(relativePts, 0.0, totalSeconds);
-                    if (frameTimestamps.Count > 0 && normalizedPts < frameTimestamps[^1])
+
+                    if ((relativePts < -0.05 || relativePts > totalSeconds + 0.05) && !loggedOutOfRange)
                     {
-                        normalizedPts = frameTimestamps[^1];
+                        loggedOutOfRange = true;
+                        _logger.Warn($"PTS hors plage detecte lors de la generation des vignettes ({Path.GetFileName(media.Path)} : {relativePts:F3}s, duree={totalSeconds:F3}s).");
                     }
 
-                    frameTimestamps.Add(normalizedPts);
-                    lastPtsSeconds = normalizedPts;
+                    lock (timestampsLock)
+                    {
+                        if (frameTimestamps.Count > 0 && relativePts < frameTimestamps[^1] && !loggedNonMonotonic)
+                        {
+                            loggedNonMonotonic = true;
+                            _logger.Warn($"PTS non monotone detecte lors de la generation des vignettes ({Path.GetFileName(media.Path)} : {relativePts:F3}s < {frameTimestamps[^1]:F3}s).");
+                        }
+
+                        frameTimestamps.Add(relativePts);
+                    }
+
+                    lastPtsSeconds = relativePts;
 
                     if (isSolidBlack)
                     {
@@ -401,7 +372,8 @@ public sealed class ThumbnailService : IThumbnailService
                     }
 
                     double frameFraction = layout.Count > 0 ? currentCount / (double)layout.Count : 0.0;
-                    double timeFraction = normalizedPts > 0 ? normalizedPts / totalSeconds : frameFraction;
+                    double clampedProgressPts = Math.Clamp(relativePts, 0.0, totalSeconds);
+                    double timeFraction = clampedProgressPts > 0 ? clampedProgressPts / totalSeconds : frameFraction;
                     double fraction = Math.Clamp(Math.Max(frameFraction, timeFraction), 0.0, 0.99);
                     progress?.Report(fraction);
                 }
@@ -468,11 +440,13 @@ public sealed class ThumbnailService : IThumbnailService
             finalSheetCount++;
         }
 
+        double[] finalTimestampsSnapshot = SnapshotTimestamps();
+
         if (exitCode == 0 && !ct.IsCancellationRequested)
         {
             for (int i = emittedSheets; i < finalSheetCount; i++)
             {
-                SheetReady?.Invoke(this, new ThumbnailSheetReadyEventArgs(layout.Directory, i));
+                SheetReady?.Invoke(this, new ThumbnailSheetReadyEventArgs(layout.Directory, i, finalTimestampsSnapshot));
             }
         }
 
@@ -489,7 +463,7 @@ public sealed class ThumbnailService : IThumbnailService
             NonBlackFrames: Volatile.Read(ref nonBlackFrames),
             TrailingBlackFrames: Volatile.Read(ref trailingBlackFrames),
             LastPtsSeconds: lastPtsSeconds,
-            FrameTimestamps: frameTimestamps,
+            FrameTimestamps: finalTimestampsSnapshot,
             StderrTail: stderrTail);
     }
 
@@ -555,7 +529,7 @@ public sealed class ThumbnailService : IThumbnailService
             && double.IsFinite(value);
     }
 
-    private static string[] BuildFfmpegArguments(MediaInfo media, SpriteSet layout, bool useHwAccel, bool lowPriority)
+    private static string[] BuildFfmpegArguments(MediaInfo media, SpriteSet layout, bool lowPriority)
     {
         var args = new List<string>(24)
         {
@@ -573,27 +547,16 @@ public sealed class ThumbnailService : IThumbnailService
             args.Add("nokey");
         }
 
-        if (useHwAccel)
-        {
-            args.Add("-hwaccel");
-            args.Add("auto");
-        }
-
-        if (lowPriority)
-        {
-            args.Add("-threads");
-            args.Add("1");
-        }
-        else if (!useHwAccel)
-        {
-            args.Add("-threads");
-            args.Add("2");
-        }
+        args.Add("-threads");
+        args.Add(lowPriority ? "1" : "2");
 
         double startOffset = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
+        double effectiveFps = media.Fps > 0 && double.IsFinite(media.Fps) ? Math.Clamp(media.Fps, 1.0, 240.0) : 25.0;
+        double halfTol = Math.Min(0.5 * layout.IntervalSeconds, 0.5 / effectiveFps);
+        string halfTolExpr = halfTol.ToString("0.######", CultureInfo.InvariantCulture);
         string shiftedT = FormatShiftedTimeExpr(startOffset);
         string intervalExpr = layout.IntervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
-        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
+        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))+1)*0+1\\,0))";
         string outputPattern = Path.Combine(layout.Directory, "sprite_%03d.jpg");
 
         args.Add("-copyts");

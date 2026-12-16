@@ -193,6 +193,24 @@ public sealed class ThumbnailStore : IThumbnailProvider
             return;
         }
 
+        if (e.FrameTimestamps is { Count: > 0 } liveTimestamps)
+        {
+            lock (_sheetsLock)
+            {
+                if (!_disposed)
+                {
+                    SpriteSet current = _layout;
+                    int newCount = Math.Max(current.Count, liveTimestamps.Count);
+                    Volatile.Write(ref _layout, current with
+                    {
+                        Count = newCount,
+                        ValidFrameCount = liveTimestamps.Count,
+                        FrameTimestamps = liveTimestamps
+                    });
+                }
+            }
+        }
+
         int gen = Volatile.Read(ref _sheetGeneration);
         int sheetIndex = e.SheetIndex;
         _ = Task.Run(() => LoadSheetAsync(sheetIndex, forceReload: false, expectedGeneration: gen, CancellationToken.None));
@@ -306,46 +324,38 @@ public sealed class ThumbnailStore : IThumbnailProvider
     public int IndexForTime(TimeSpan time)
     {
         SpriteSet layout = Layout;
-        if (layout.Count <= 0 || layout.IntervalSeconds <= 0)
+        if (layout.FrameTimestamps is not { Count: > 0 } timestamps)
+        {
+            return 0;
+        }
+
+        int validLimit = Math.Min(GetValidLimit(layout), timestamps.Count);
+        if (validLimit <= 0)
         {
             return 0;
         }
 
         double targetSeconds = Math.Max(0.0, time.TotalSeconds);
-        if (layout.FrameTimestamps is { Count: > 0 } timestamps)
-        {
-            int validLimit = Math.Min(GetValidLimit(layout), timestamps.Count);
-            if (validLimit > 0)
-            {
-                return FindNearestFrameIndex(timestamps, validLimit, targetSeconds);
-            }
-        }
-
-        int rawIndex = (int)Math.Round(targetSeconds / layout.IntervalSeconds, MidpointRounding.AwayFromZero);
-        return Math.Clamp(rawIndex, 0, layout.Count - 1);
+        return FindNearestFrameIndex(timestamps, validLimit, targetSeconds);
     }
 
     public bool TryGetTimestampForTime(TimeSpan time, out double frameSeconds)
     {
         frameSeconds = 0.0;
         SpriteSet layout = Layout;
-        if (layout.Count <= 0 || layout.IntervalSeconds <= 0)
+        if (layout.FrameTimestamps is not { Count: > 0 } timestamps)
         {
             return false;
         }
 
-        int index = IndexForTime(time);
-        if (layout.FrameTimestamps is { Count: > 0 } timestamps)
+        int validLimit = Math.Min(GetValidLimit(layout), timestamps.Count);
+        if (validLimit <= 0)
         {
-            int validLimit = Math.Min(GetValidLimit(layout), timestamps.Count);
-            if (validLimit > 0)
-            {
-                frameSeconds = timestamps[Math.Clamp(index, 0, validLimit - 1)];
-                return true;
-            }
+            return false;
         }
 
-        frameSeconds = index * layout.IntervalSeconds;
+        int index = FindNearestFrameIndex(timestamps, validLimit, Math.Max(0.0, time.TotalSeconds));
+        frameSeconds = timestamps[Math.Clamp(index, 0, validLimit - 1)];
         return true;
     }
 
@@ -398,19 +408,18 @@ public sealed class ThumbnailStore : IThumbnailProvider
     public IImage? GetThumbnail(TimeSpan time)
     {
         SpriteSet layout = Layout;
-        if (_disposed || layout.Count <= 0 || layout.IntervalSeconds <= 0)
+        if (_disposed || layout.FrameTimestamps is not { Count: > 0 } timestamps)
         {
             return null;
         }
 
-        int index = IndexForTime(time);
-        int validLimit = GetValidLimit(layout);
-        if (validLimit <= 0 || (validLimit < layout.Count - 1 && index >= validLimit))
+        int validLimit = Math.Min(GetValidLimit(layout), timestamps.Count);
+        if (validLimit <= 0)
         {
             return null;
         }
 
-        index = Math.Clamp(index, 0, validLimit - 1);
+        int index = Math.Clamp(FindNearestFrameIndex(timestamps, validLimit, Math.Max(0.0, time.TotalSeconds)), 0, validLimit - 1);
 
         if (index == _lastIndex && _lastCrop is not null)
         {
@@ -453,18 +462,19 @@ public sealed class ThumbnailStore : IThumbnailProvider
         sourceRect = default;
 
         SpriteSet layout = Layout;
-        if (_disposed || layout.Count <= 0 || layout.Columns <= 0 || layout.Rows <= 0)
+        if (_disposed
+            || layout.FrameTimestamps is not { Count: > 0 } timestamps
+            || layout.Columns <= 0
+            || layout.Rows <= 0)
         {
             return false;
         }
 
-        int validLimit = GetValidLimit(layout);
-        if (validLimit <= 0 || (validLimit < layout.Count - 1 && index >= validLimit))
+        int validLimit = Math.Min(GetValidLimit(layout), timestamps.Count);
+        if (validLimit <= 0 || index < 0 || index >= validLimit)
         {
             return false;
         }
-
-        index = Math.Clamp(index, 0, validLimit - 1);
 
         int perSheet = layout.Columns * layout.Rows;
         int sheetIndex = index / perSheet;

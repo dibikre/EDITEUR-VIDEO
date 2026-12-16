@@ -2,7 +2,10 @@ using VideoSplitter.Models;
 
 namespace VideoSplitter.Services;
 
-public readonly record struct ThumbnailSheetReadyEventArgs(string CacheDirectory, int SheetIndex);
+public readonly record struct ThumbnailSheetReadyEventArgs(
+    string CacheDirectory,
+    int SheetIndex,
+    IReadOnlyList<double>? FrameTimestamps = null);
 
 public readonly record struct ThumbnailSheetsResetEventArgs(string CacheDirectory);
 

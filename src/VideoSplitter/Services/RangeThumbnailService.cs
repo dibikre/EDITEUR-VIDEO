@@ -91,6 +91,9 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
             string[] args = BuildArgs(media, startOffsetSeconds, clampedStart, span, intervalSeconds, thumbHeight, cols, rows, tempFile);
             int decodedCount = 0;
             var frameTimestamps = new List<double>(maxCells);
+            bool loggedEarly = false;
+            bool loggedOutOfRange = false;
+            bool loggedNonMonotonic = false;
 
             void HandleStderr(string line)
             {
@@ -105,21 +108,29 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                     return;
                 }
 
-                double absTime = Math.Clamp(rawPts - startOffsetSeconds, 0.0, totalSec);
-                if (absTime < clampedStart - 0.5)
-                {
-                    return;
-                }
-
                 int count = Interlocked.Increment(ref decodedCount);
                 if (count > maxCells)
                 {
                     return;
                 }
 
-                if (frameTimestamps.Count > 0 && absTime < frameTimestamps[^1])
+                double absTime = rawPts - startOffsetSeconds;
+                if (absTime < clampedStart - 0.5 && !loggedEarly)
                 {
-                    absTime = frameTimestamps[^1];
+                    loggedEarly = true;
+                    _logger.Warn($"Tuile de zoom recue avant le debut demande ({absTime:F3}s < {clampedStart:F3}s) ; conservee pour garder l'alignement 1:1.");
+                }
+
+                if ((absTime < -0.05 || absTime > totalSec + 0.05) && !loggedOutOfRange)
+                {
+                    loggedOutOfRange = true;
+                    _logger.Warn($"PTS hors plage detecte dans RangeThumbnailService ({absTime:F3}s, duree={totalSec:F3}s).");
+                }
+
+                if (frameTimestamps.Count > 0 && absTime < frameTimestamps[^1] && !loggedNonMonotonic)
+                {
+                    loggedNonMonotonic = true;
+                    _logger.Warn($"PTS non monotone detecte dans RangeThumbnailService ({absTime:F3}s < {frameTimestamps[^1]:F3}s).");
                 }
 
                 frameTimestamps.Add(absTime);
@@ -145,15 +156,19 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                 return null;
             }
 
+            if (frameTimestamps.Count == 0)
+            {
+                _logger.Warn($"Vignettes de zoom ignorees ({clampedStart:F2}s - {clampedEnd:F2}s) : aucun timestamp showinfo valide.");
+                return null;
+            }
+
             byte[] imageBytes = await File.ReadAllBytesAsync(tempFile, ct).ConfigureAwait(false);
             using var ms = new MemoryStream(imageBytes, writable: false);
             var bitmap = new Bitmap(ms);
 
             int actualThumbWidth = Math.Max(2, bitmap.PixelSize.Width / cols);
             int actualThumbHeight = Math.Max(2, bitmap.PixelSize.Height / rows);
-            int validFrames = frameTimestamps.Count > 0
-                ? Math.Min(frameTimestamps.Count, maxCells)
-                : Math.Min(Math.Max(1, decodedCount), tileCount);
+            int validFrames = Math.Min(frameTimestamps.Count, maxCells);
             var layout = new SpriteSet(
                 Directory: string.Empty,
                 IntervalSeconds: intervalSeconds,
@@ -164,7 +179,7 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                 Count: validFrames,
                 SheetCount: 1,
                 ValidFrameCount: validFrames,
-                FrameTimestamps: frameTimestamps.Count > 0 ? frameTimestamps : null);
+                FrameTimestamps: frameTimestamps);
 
             return new RangeThumbnailStrip(layout, bitmap, clampedStart, clampedEnd);
         }
@@ -212,9 +227,12 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         bool sequentialFromStart = startSeconds <= 180.0;
         double seekStart = sequentialFromStart ? 0.0 : Math.Max(0.0, startSeconds - 5.0);
         double readDuration = (startSeconds - seekStart) + spanSeconds + Math.Min(1.0, intervalSeconds * 0.5);
+        double effectiveFps = media.Fps > 0 && double.IsFinite(media.Fps) ? Math.Clamp(media.Fps, 1.0, 240.0) : 25.0;
+        double halfTol = Math.Min(0.5 * intervalSeconds, 0.5 / effectiveFps);
+        string halfTolExpr = halfTol.ToString("0.######", CultureInfo.InvariantCulture);
         string intervalExpr = intervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
         string shiftedT = ThumbnailService.FormatShiftedTimeExpr(mediaStartOffsetSeconds + startSeconds);
-        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
+        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+{halfTolExpr})/{intervalExpr}))+1)*0+1\\,0))";
 
         if (seekStart > 0.0)
         {
@@ -317,53 +335,37 @@ public sealed class RangeThumbnailStrip : IRangeThumbnailProvider
 
     public int IndexForTime(TimeSpan time)
     {
-        if (Layout.Count <= 0 || Layout.IntervalSeconds <= 0)
+        if (Layout.FrameTimestamps is not { Count: > 0 } timestamps)
         {
             return 0;
         }
 
-        int validLimit = Math.Max(1, Math.Min(Layout.ValidFrameCount, Layout.Count));
-        if (Layout.FrameTimestamps is { Count: > 0 } timestamps)
-        {
-            int limit = Math.Min(validLimit, timestamps.Count);
-            if (limit > 0)
-            {
-                return ThumbnailStore.FindNearestFrameIndex(timestamps, limit, time.TotalSeconds);
-            }
-        }
-
-        double rel = Math.Max(0.0, time.TotalSeconds - RangeStartSeconds);
-        int rawIndex = (int)Math.Round(rel / Layout.IntervalSeconds, MidpointRounding.AwayFromZero);
-        return Math.Clamp(rawIndex, 0, validLimit - 1);
+        int limit = Math.Min(Math.Max(1, Math.Min(Layout.ValidFrameCount, Layout.Count)), timestamps.Count);
+        return limit > 0 ? ThumbnailStore.FindNearestFrameIndex(timestamps, limit, time.TotalSeconds) : 0;
     }
 
     public bool TryGetTimestampForTime(TimeSpan time, out double frameSeconds)
     {
         frameSeconds = 0.0;
-        if (_disposed || Layout.Count <= 0 || Layout.IntervalSeconds <= 0)
+        if (_disposed || Layout.FrameTimestamps is not { Count: > 0 } timestamps)
         {
             return false;
         }
 
-        int index = IndexForTime(time);
-        int validLimit = Math.Max(1, Math.Min(Layout.ValidFrameCount, Layout.Count));
-        if (Layout.FrameTimestamps is { Count: > 0 } timestamps)
+        int limit = Math.Min(Math.Max(1, Math.Min(Layout.ValidFrameCount, Layout.Count)), timestamps.Count);
+        if (limit <= 0)
         {
-            int limit = Math.Min(validLimit, timestamps.Count);
-            if (limit > 0)
-            {
-                frameSeconds = timestamps[Math.Clamp(index, 0, limit - 1)];
-                return true;
-            }
+            return false;
         }
 
-        frameSeconds = RangeStartSeconds + (index * Layout.IntervalSeconds);
+        int index = ThumbnailStore.FindNearestFrameIndex(timestamps, limit, time.TotalSeconds);
+        frameSeconds = timestamps[Math.Clamp(index, 0, limit - 1)];
         return true;
     }
 
     public IImage? GetThumbnail(TimeSpan time)
     {
-        if (_disposed || _sheet is null || Layout.Count <= 0)
+        if (_disposed || _sheet is null || Layout.FrameTimestamps is not { Count: > 0 })
         {
             return null;
         }
@@ -389,14 +391,18 @@ public sealed class RangeThumbnailStrip : IRangeThumbnailProvider
         sheet = null;
         sourceRect = default;
 
-        if (_disposed || _sheet is null || Layout.Count <= 0)
+        if (_disposed || _sheet is null || Layout.FrameTimestamps is not { Count: > 0 } timestamps)
         {
             return false;
         }
 
-        int validLimit = Math.Max(1, Math.Min(Layout.ValidFrameCount, Layout.Count));
-        int clamped = Math.Clamp(index, 0, validLimit - 1);
-        if (!TryGetTilePixelRect(clamped, _sheet, out PixelRect rect))
+        int validLimit = Math.Min(Math.Max(1, Math.Min(Layout.ValidFrameCount, Layout.Count)), timestamps.Count);
+        if (validLimit <= 0 || index < 0 || index >= validLimit)
+        {
+            return false;
+        }
+
+        if (!TryGetTilePixelRect(index, _sheet, out PixelRect rect))
         {
             return false;
         }
