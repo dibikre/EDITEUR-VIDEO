@@ -13,5 +13,6 @@ public interface IThumbnailProvider : IDisposable
 
     IImage? GetThumbnail(TimeSpan time);
     int IndexForTime(TimeSpan time);
+    bool TryGetTimestampForTime(TimeSpan time, out double frameSeconds);
     bool TryGetThumbnailTile(int index, out IImage? sheet, out Rect sourceRect);
 }

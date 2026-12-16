@@ -138,6 +138,8 @@
                                       PlaybackSpeed="{Binding #RootTimelineView.PlaybackSpeed}"
                                       Thumbnails="{Binding #RootTimelineView.Thumbnails}"
                                       RangeThumbnails="{Binding #RootTimelineView.RangeThumbnails}"
+                                      MediaInfo="{Binding #RootTimelineView.MediaInfo}"
+                                      HoverThumbnailService="{Binding #RootTimelineView.HoverThumbnailService}"
                                       PixelsPerSecond="{Binding #RootTimelineView.Timeline.PixelsPerSecond, Mode=TwoWay}"
                                       ScrollOffsetSeconds="{Binding #RootTimelineView.Timeline.ScrollOffsetSeconds, Mode=TwoWay}"
                                       IsFitToWindow="{Binding #RootTimelineView.Timeline.IsFitToWindow, Mode=TwoWay}"

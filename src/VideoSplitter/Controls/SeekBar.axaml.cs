@@ -3,7 +3,10 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Media.Immutable;
+using Avalonia.Threading;
+using VideoSplitter.Models;
 using VideoSplitter.Services;
 
 namespace VideoSplitter.Controls;
@@ -28,7 +31,12 @@ public partial class SeekBar : UserControl
     private static readonly IPen ThumbDisabledStrokePen = CreatePen(0x2E, 0x34, 0x40, 1.5);
 
     private readonly ThumbnailHoverPopup _hoverPopup = new();
+    private readonly DispatcherTimer _exactHoverTimer;
 
+    private CancellationTokenSource? _exactHoverCts;
+    private Point _pendingHoverMousePos;
+    private TimeSpan _pendingHoverTime;
+    private long _exactHoverGeneration;
     private bool _isDragging;
     private bool _isHovering;
     private double _hoverX;
@@ -43,9 +51,19 @@ public partial class SeekBar : UserControl
     public static readonly StyledProperty<IThumbnailProvider?> ThumbnailsProperty =
         AvaloniaProperty.Register<SeekBar, IThumbnailProvider?>(nameof(Thumbnails), null);
 
+    public static readonly StyledProperty<IRangeThumbnailProvider?> RangeThumbnailsProperty =
+        AvaloniaProperty.Register<SeekBar, IRangeThumbnailProvider?>(nameof(RangeThumbnails), null);
+
+    public static readonly StyledProperty<MediaInfo?> MediaInfoProperty =
+        AvaloniaProperty.Register<SeekBar, MediaInfo?>(nameof(MediaInfo), null);
+
+    public static readonly StyledProperty<IHoverThumbnailService?> HoverThumbnailServiceProperty =
+        AvaloniaProperty.Register<SeekBar, IHoverThumbnailService?>(nameof(HoverThumbnailService), null);
+
     static SeekBar()
     {
         AffectsRender<SeekBar>(DurationProperty, PositionProperty, IsEnabledProperty);
+        MediaInfoProperty.Changed.AddClassHandler<SeekBar>((s, _) => s.CancelPendingExactHover());
     }
 
     public TimeSpan Duration
@@ -66,6 +84,24 @@ public partial class SeekBar : UserControl
         set => SetValue(ThumbnailsProperty, value);
     }
 
+    public IRangeThumbnailProvider? RangeThumbnails
+    {
+        get => GetValue(RangeThumbnailsProperty);
+        set => SetValue(RangeThumbnailsProperty, value);
+    }
+
+    public MediaInfo? MediaInfo
+    {
+        get => GetValue(MediaInfoProperty);
+        set => SetValue(MediaInfoProperty, value);
+    }
+
+    public IHoverThumbnailService? HoverThumbnailService
+    {
+        get => GetValue(HoverThumbnailServiceProperty);
+        set => SetValue(HoverThumbnailServiceProperty, value);
+    }
+
     public bool IsDragging => _isDragging;
 
     public event EventHandler<TimeSpan>? SeekRequested;
@@ -74,12 +110,17 @@ public partial class SeekBar : UserControl
     public SeekBar()
     {
         InitializeComponent();
+        _exactHoverTimer = new DispatcherTimer(DispatcherPriority.Background)
+        {
+            Interval = TimeSpan.FromMilliseconds(65)
+        };
+        _exactHoverTimer.Tick += OnExactHoverTick;
         Unloaded += OnUnloaded;
     }
 
     private void OnUnloaded(object? sender, RoutedEventArgs e)
     {
-        _hoverPopup.Hide();
+        HideHoverPopup();
     }
 
     public override void Render(DrawingContext context)
@@ -169,7 +210,7 @@ public partial class SeekBar : UserControl
 
         if (!IsEnabled || Duration <= TimeSpan.Zero)
         {
-            _hoverPopup.Hide();
+            HideHoverPopup();
             return;
         }
 
@@ -213,7 +254,7 @@ public partial class SeekBar : UserControl
         if (!IsPointerOver)
         {
             _isHovering = false;
-            _hoverPopup.Hide();
+            HideHoverPopup();
         }
         else
         {
@@ -231,7 +272,7 @@ public partial class SeekBar : UserControl
         if (!_isDragging)
         {
             _isHovering = false;
-            _hoverPopup.Hide();
+            HideHoverPopup();
             InvalidateVisual();
         }
     }
@@ -246,7 +287,7 @@ public partial class SeekBar : UserControl
             if (!IsPointerOver)
             {
                 _isHovering = false;
-                _hoverPopup.Hide();
+                HideHoverPopup();
             }
 
             InvalidateVisual();
@@ -267,8 +308,135 @@ public partial class SeekBar : UserControl
 
     private void UpdatePopup(Point mousePosition, TimeSpan time)
     {
-        IImage? image = Thumbnails?.GetThumbnail(time);
+        _pendingHoverMousePos = mousePosition;
+        _pendingHoverTime = time;
+
+        MediaInfo? media = MediaInfo;
+        IHoverThumbnailService? hoverService = HoverThumbnailService;
+        if (media is not null && hoverService is not null)
+        {
+            Bitmap? exactCached = hoverService.TryGetCachedFrame(media, time);
+            if (exactCached is not null)
+            {
+                CancelPendingExactHover();
+                _hoverPopup.Update(this, mousePosition, time, exactCached, Duration);
+                return;
+            }
+        }
+
+        IRangeThumbnailProvider? rp = RangeThumbnails;
+        IThumbnailProvider? baseProvider = Thumbnails;
+        bool useRange = rp is { IsReady: true }
+            && rp.ContainsTime(time.TotalSeconds)
+            && (baseProvider is null || rp.Layout.IntervalSeconds <= baseProvider.Layout.IntervalSeconds + 1e-6);
+
+        IImage? image = useRange
+            ? rp!.GetThumbnail(time) ?? baseProvider?.GetThumbnail(time)
+            : baseProvider?.GetThumbnail(time);
         _hoverPopup.Update(this, mousePosition, time, image, Duration);
+
+        if (media is null || hoverService is null || Duration <= TimeSpan.Zero)
+        {
+            return;
+        }
+
+        bool spriteCloseEnough = false;
+        if (useRange && rp!.TryGetTimestampForTime(time, out double rangeFrameSec))
+        {
+            spriteCloseEnough = Math.Abs(rangeFrameSec - time.TotalSeconds) <= 0.045;
+        }
+        else if (baseProvider is not null && baseProvider.TryGetTimestampForTime(time, out double baseFrameSec))
+        {
+            spriteCloseEnough = Math.Abs(baseFrameSec - time.TotalSeconds) <= 0.045;
+        }
+
+        if (image is null || !spriteCloseEnough)
+        {
+            ScheduleExactHoverFetch();
+        }
+        else
+        {
+            CancelPendingExactHover();
+        }
+    }
+
+    private void HideHoverPopup()
+    {
+        CancelPendingExactHover();
+        _hoverPopup.Hide();
+    }
+
+    private void ScheduleExactHoverFetch()
+    {
+        _exactHoverCts?.Cancel();
+        _exactHoverCts?.Dispose();
+        _exactHoverCts = null;
+        Interlocked.Increment(ref _exactHoverGeneration);
+
+        _exactHoverTimer.Stop();
+        _exactHoverTimer.Start();
+    }
+
+    private void CancelPendingExactHover()
+    {
+        _exactHoverTimer.Stop();
+        Interlocked.Increment(ref _exactHoverGeneration);
+        _exactHoverCts?.Cancel();
+        _exactHoverCts?.Dispose();
+        _exactHoverCts = null;
+    }
+
+    private void OnExactHoverTick(object? sender, EventArgs e)
+    {
+        _exactHoverTimer.Stop();
+        if (!_isHovering || !IsEnabled || MediaInfo is not { } media || HoverThumbnailService is not { } hoverService)
+        {
+            return;
+        }
+
+        TimeSpan targetTime = _pendingHoverTime;
+        long generation = Interlocked.Increment(ref _exactHoverGeneration);
+
+        _exactHoverCts?.Cancel();
+        _exactHoverCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _exactHoverCts = cts;
+
+        _ = FetchAndApplyExactHoverAsync(media, hoverService, targetTime, generation, cts);
+    }
+
+    private async Task FetchAndApplyExactHoverAsync(
+        MediaInfo media,
+        IHoverThumbnailService hoverService,
+        TimeSpan targetTime,
+        long generation,
+        CancellationTokenSource cts)
+    {
+        try
+        {
+            Bitmap? exactBitmap = await Task.Run(
+                () => hoverService.GetExactFrameAsync(media, targetTime, cts.Token),
+                cts.Token);
+
+            if (exactBitmap is null
+                || cts.IsCancellationRequested
+                || !_isHovering
+                || !IsEnabled
+                || Volatile.Read(ref _exactHoverGeneration) != generation
+                || !ReferenceEquals(MediaInfo, media))
+            {
+                return;
+            }
+
+            if (Math.Abs(_pendingHoverTime.TotalSeconds - targetTime.TotalSeconds) <= 0.05)
+            {
+                _hoverPopup.Update(this, _pendingHoverMousePos, _pendingHoverTime, exactBitmap, Duration);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Annulation normale lorsque le curseur se deplace.
+        }
     }
 
     private static IImmutableBrush CreateBrush(byte r, byte g, byte b)

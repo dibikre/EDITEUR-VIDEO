@@ -72,7 +72,7 @@ public partial class App : Application
     private static void ConfigureServices(IServiceCollection services)
     {
         services.AddSingleton<IAppLogger, FileLogger>();
-        services.AddSingleton(_ => new LibVLC("--avcodec-hw=any", "--no-video-title-show"));
+        services.AddSingleton(_ => new LibVLC("--avcodec-hw=any", "--no-video-title-show", "--no-input-fast-seek"));
         services.AddSingleton(sp => new VlcMediaPlayer(sp.GetRequiredService<LibVLC>()));
         services.AddSingleton<IFfmpegService, FfmpegService>();
         services.AddSingleton<ICacheService, CacheService>();
@@ -80,6 +80,7 @@ public partial class App : Application
         services.AddSingleton<IThumbnailService, ThumbnailService>();
         services.AddSingleton<IThumbnailPreloadService, ThumbnailPreloadService>();
         services.AddSingleton<IRangeThumbnailService, RangeThumbnailService>();
+        services.AddSingleton<IHoverThumbnailService, HoverThumbnailService>();
         services.AddSingleton<IExportService, ExportService>();
         services.AddSingleton<IExportQueue, ExportQueue>();
 

@@ -255,6 +255,9 @@
                                                   Duration="{Binding Player.Duration}"
                                                   Position="{Binding Player.Position}"
                                                   Thumbnails="{Binding Player.Thumbnails}"
+                                                  RangeThumbnails="{Binding Player.RangeThumbnails}"
+                                                  MediaInfo="{Binding Player.MediaInfo}"
+                                                  HoverThumbnailService="{Binding Player.HoverThumbnails}"
                                                   IsEnabled="{Binding Player.IsMediaLoaded}"
                                                   SeekRequested="OnSeekBarSeekRequested"
                                                   SeekCompleted="OnSeekBarSeekCompleted" />
@@ -490,6 +493,8 @@
                                        PlaybackSpeed="{Binding Player.Speed}"
                                        Thumbnails="{Binding Player.Thumbnails}"
                                        RangeThumbnails="{Binding Player.RangeThumbnails}"
+                                       MediaInfo="{Binding Player.MediaInfo}"
+                                       HoverThumbnailService="{Binding Player.HoverThumbnails}"
                                        Timeline="{Binding Timeline}"
                                        Edit="{Binding Edit}"
                                        SeekRequested="OnSeekBarSeekRequested"

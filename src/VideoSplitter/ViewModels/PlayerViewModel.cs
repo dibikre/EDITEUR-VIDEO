@@ -22,6 +22,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     private readonly IFfmpegService _ffmpegService;
     private readonly IThumbnailPreloadService _thumbnailPreloadService;
     private readonly IRangeThumbnailService _rangeThumbnailService;
+    private readonly IHoverThumbnailService _hoverThumbnailService;
     private readonly IAppLogger _logger;
 
     private CancellationTokenSource? _openCts;
@@ -31,9 +32,15 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     private int _pauseOnFirstPlay;
     private int _hasVoutForCurrentOpen;
     private long _openGeneration;
+    private long _seekGeneration;
+    private long _stepGeneration;
     private long _pendingSeekTargetMs = -1;
+    private long _lastSeekTargetMs = -1;
+    private long _seekSuppressUntilTick;
     private long _lastScrubSeekTickMs;
     private bool _disposed;
+
+    public IHoverThumbnailService HoverThumbnails => _hoverThumbnailService;
 
     public IReadOnlyList<double> SpeedOptions { get; } = [0.5, 1.0, 1.5, 2.0];
 
@@ -107,6 +114,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         IFfmpegService ffmpegService,
         IThumbnailPreloadService thumbnailPreloadService,
         IRangeThumbnailService rangeThumbnailService,
+        IHoverThumbnailService hoverThumbnailService,
         IAppLogger logger)
     {
         _mediaPlayer = mediaPlayer;
@@ -114,6 +122,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         _ffmpegService = ffmpegService;
         _thumbnailPreloadService = thumbnailPreloadService;
         _rangeThumbnailService = rangeThumbnailService;
+        _hoverThumbnailService = hoverThumbnailService;
         _logger = logger;
 
         _mediaPlayer.EnableMouseInput = false;
@@ -181,6 +190,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     public Task ReloadAfterOverwriteAsync(string path)
     {
         _thumbnailPreloadService.Invalidate(path);
+        _hoverThumbnailService.Invalidate(path);
         return OpenCoreAsync(path, confirmBeforeOpen: false);
     }
 
@@ -191,11 +201,15 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         _openCts = null;
 
         CancelThumbnailGeneration(notifyDetached: true);
+        _hoverThumbnailService.Invalidate(MediaInfo?.Path);
 
         Interlocked.Increment(ref _openGeneration);
+        Interlocked.Increment(ref _seekGeneration);
         Interlocked.Exchange(ref _pauseOnFirstPlay, 0);
         Interlocked.Exchange(ref _pendingSeekTargetMs, -1);
         Interlocked.Exchange(ref _hasVoutForCurrentOpen, 0);
+        Volatile.Write(ref _lastSeekTargetMs, -1);
+        Volatile.Write(ref _seekSuppressUntilTick, 0);
 
         await Task.Run(() =>
         {
@@ -269,6 +283,8 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             Interlocked.Exchange(ref _pendingSeekTargetMs, -1);
             Interlocked.Exchange(ref _hasVoutForCurrentOpen, 0);
             Interlocked.Exchange(ref _pauseOnFirstPlay, 1);
+            Volatile.Write(ref _lastSeekTargetMs, -1);
+            Volatile.Write(ref _seekSuppressUntilTick, 0);
 
             // Couper temporairement le son pendant le pre-roll de la premiere image
             _mediaPlayer.Mute = true;
@@ -542,7 +558,48 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             _mediaPlayer.SetPause(true);
         }
 
+        double fps = MediaInfo is { Fps: > 0 } ? MediaInfo.Fps : 30.0;
+        long stepMs = Math.Max(1L, (long)Math.Round(1000.0 / fps));
+        long currentMs = _mediaPlayer.Time >= 0
+            ? _mediaPlayer.Time
+            : (long)Position.TotalMilliseconds;
+
         _mediaPlayer.NextFrame();
+
+        long openGen = Volatile.Read(ref _openGeneration);
+        long stepGen = Interlocked.Increment(ref _stepGeneration);
+        TimeSpan estimated = ClampToDuration(TimeSpan.FromMilliseconds(currentMs + stepMs));
+        Position = estimated;
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(35).ConfigureAwait(false);
+            if (_disposed
+                || Volatile.Read(ref _openGeneration) != openGen
+                || Volatile.Read(ref _stepGeneration) != stepGen)
+            {
+                return;
+            }
+
+            if (_mediaPlayer.State == VLCState.Paused)
+            {
+                long actualMs = _mediaPlayer.Time;
+                if (actualMs > currentMs)
+                {
+                    TimeSpan synced = ClampToDuration(TimeSpan.FromMilliseconds(actualMs));
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!_disposed
+                            && Volatile.Read(ref _openGeneration) == openGen
+                            && Volatile.Read(ref _stepGeneration) == stepGen
+                            && !IsPlaying)
+                        {
+                            Position = synced;
+                        }
+                    });
+                }
+            }
+        });
     }
 
     [RelayCommand(CanExecute = nameof(IsMediaLoaded))]
@@ -667,11 +724,15 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     private void SeekInternal(TimeSpan target)
     {
-        TimeSpan clamped = target < TimeSpan.Zero
-            ? TimeSpan.Zero
-            : (Duration > TimeSpan.Zero && target > Duration ? Duration : target);
+        TimeSpan clamped = ClampToDuration(target);
 
         long targetMs = (long)clamped.TotalMilliseconds;
+        long openGen = Volatile.Read(ref _openGeneration);
+        long seekGen = Interlocked.Increment(ref _seekGeneration);
+        Interlocked.Increment(ref _stepGeneration);
+        Volatile.Write(ref _lastSeekTargetMs, targetMs);
+        Volatile.Write(ref _seekSuppressUntilTick, Environment.TickCount64 + 180);
+
         Position = clamped;
 
         if (_mediaPlayer.State == VLCState.Ended)
@@ -690,7 +751,51 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             return;
         }
 
+        bool wasPlaying = _mediaPlayer.IsPlaying;
         _mediaPlayer.Time = targetMs;
+
+        if (!wasPlaying)
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(90).ConfigureAwait(false);
+                if (_disposed
+                    || Volatile.Read(ref _openGeneration) != openGen
+                    || Volatile.Read(ref _seekGeneration) != seekGen)
+                {
+                    return;
+                }
+
+                if (_mediaPlayer.State == VLCState.Paused)
+                {
+                    long actualMs = _mediaPlayer.Time;
+                    if (actualMs >= 0 && Math.Abs(actualMs - targetMs) is >= 15 and <= 250)
+                    {
+                        TimeSpan synced = ClampToDuration(TimeSpan.FromMilliseconds(actualMs));
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (!_disposed
+                                && Volatile.Read(ref _openGeneration) == openGen
+                                && Volatile.Read(ref _seekGeneration) == seekGen
+                                && !IsPlaying)
+                            {
+                                Position = synced;
+                            }
+                        });
+                    }
+                }
+            });
+        }
+    }
+
+    private TimeSpan ClampToDuration(TimeSpan target)
+    {
+        if (target < TimeSpan.Zero)
+        {
+            return TimeSpan.Zero;
+        }
+
+        return Duration > TimeSpan.Zero && target > Duration ? Duration : target;
     }
 
     private void AttachMediaPlayerEvents()
@@ -734,11 +839,17 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (Environment.TickCount64 < Volatile.Read(ref _seekSuppressUntilTick)
+            && Math.Abs(ms - Volatile.Read(ref _lastSeekTargetMs)) > 200)
+        {
+            return;
+        }
+
         Dispatcher.UIThread.Post(() =>
         {
             if (!_disposed && _mediaPlayer.State != VLCState.Ended)
             {
-                Position = TimeSpan.FromMilliseconds(ms);
+                Position = ClampToDuration(TimeSpan.FromMilliseconds(ms));
             }
         });
     }
@@ -859,11 +970,44 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     private void OnVlcPaused(object? sender, EventArgs e)
     {
+        long openGen = Volatile.Read(ref _openGeneration);
+        long seekGen = Volatile.Read(ref _seekGeneration);
+
         Dispatcher.UIThread.Post(() =>
         {
             if (!_disposed)
             {
                 IsPlaying = false;
+            }
+        });
+
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(25).ConfigureAwait(false);
+            if (_disposed
+                || Volatile.Read(ref _openGeneration) != openGen
+                || Volatile.Read(ref _seekGeneration) != seekGen)
+            {
+                return;
+            }
+
+            if (_mediaPlayer.State == VLCState.Paused)
+            {
+                long actualMs = _mediaPlayer.Time;
+                if (actualMs >= 0)
+                {
+                    TimeSpan synced = ClampToDuration(TimeSpan.FromMilliseconds(actualMs));
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!_disposed
+                            && Volatile.Read(ref _openGeneration) == openGen
+                            && Volatile.Read(ref _seekGeneration) == seekGen
+                            && !IsPlaying)
+                        {
+                            Position = synced;
+                        }
+                    });
+                }
             }
         });
     }

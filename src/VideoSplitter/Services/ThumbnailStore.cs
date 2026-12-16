@@ -325,6 +325,30 @@ public sealed class ThumbnailStore : IThumbnailProvider
         return Math.Clamp(rawIndex, 0, layout.Count - 1);
     }
 
+    public bool TryGetTimestampForTime(TimeSpan time, out double frameSeconds)
+    {
+        frameSeconds = 0.0;
+        SpriteSet layout = Layout;
+        if (layout.Count <= 0 || layout.IntervalSeconds <= 0)
+        {
+            return false;
+        }
+
+        int index = IndexForTime(time);
+        if (layout.FrameTimestamps is { Count: > 0 } timestamps)
+        {
+            int validLimit = Math.Min(GetValidLimit(layout), timestamps.Count);
+            if (validLimit > 0)
+            {
+                frameSeconds = timestamps[Math.Clamp(index, 0, validLimit - 1)];
+                return true;
+            }
+        }
+
+        frameSeconds = index * layout.IntervalSeconds;
+        return true;
+    }
+
     internal static int FindNearestFrameIndex(IReadOnlyList<double> timestamps, int count, double targetSeconds)
     {
         if (count <= 1)

@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
+using VideoSplitter.Models;
 using VideoSplitter.Services;
 using VideoSplitter.ViewModels;
 
@@ -29,6 +30,12 @@ public partial class TimelineView : UserControl
 
     public static readonly StyledProperty<IRangeThumbnailProvider?> RangeThumbnailsProperty =
         AvaloniaProperty.Register<TimelineView, IRangeThumbnailProvider?>(nameof(RangeThumbnails), null);
+
+    public static readonly StyledProperty<MediaInfo?> MediaInfoProperty =
+        AvaloniaProperty.Register<TimelineView, MediaInfo?>(nameof(MediaInfo), null);
+
+    public static readonly StyledProperty<IHoverThumbnailService?> HoverThumbnailServiceProperty =
+        AvaloniaProperty.Register<TimelineView, IHoverThumbnailService?>(nameof(HoverThumbnailService), null);
 
     public static readonly StyledProperty<TimelineViewModel?> TimelineProperty =
         AvaloniaProperty.Register<TimelineView, TimelineViewModel?>(nameof(Timeline), null);
@@ -76,6 +83,18 @@ public partial class TimelineView : UserControl
     {
         get => GetValue(RangeThumbnailsProperty);
         set => SetValue(RangeThumbnailsProperty, value);
+    }
+
+    public MediaInfo? MediaInfo
+    {
+        get => GetValue(MediaInfoProperty);
+        set => SetValue(MediaInfoProperty, value);
+    }
+
+    public IHoverThumbnailService? HoverThumbnailService
+    {
+        get => GetValue(HoverThumbnailServiceProperty);
+        set => SetValue(HoverThumbnailServiceProperty, value);
     }
 
     public TimelineViewModel? Timeline

@@ -80,13 +80,15 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         int rows = Math.Max(1, (int)Math.Ceiling(tileCount / (double)cols));
         int maxCells = cols * rows;
 
+        double startOffsetSeconds = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
+
         string tempDir = Path.Combine(Path.GetTempPath(), "VideoSplitter");
         Directory.CreateDirectory(tempDir);
         string tempFile = Path.Combine(tempDir, $"range_{Guid.NewGuid():N}.jpg");
 
         try
         {
-            string[] args = BuildArgs(media.Path, clampedStart, span, intervalSeconds, cols, rows, tempFile);
+            string[] args = BuildArgs(media.Path, startOffsetSeconds, clampedStart, span, intervalSeconds, thumbHeight, cols, rows, tempFile);
             int decodedCount = 0;
             var frameTimestamps = new List<double>(maxCells);
 
@@ -98,7 +100,13 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                     return;
                 }
 
-                if (!TryParseShowInfoPtsTime(line, out double relPts))
+                if (!TryParseShowInfoPtsTime(line, out double rawPts))
+                {
+                    return;
+                }
+
+                double absTime = Math.Clamp(rawPts - startOffsetSeconds, 0.0, totalSec);
+                if (absTime < clampedStart - 0.5)
                 {
                     return;
                 }
@@ -109,7 +117,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                     return;
                 }
 
-                double absTime = Math.Clamp(clampedStart + relPts, clampedStart, totalSec);
                 if (frameTimestamps.Count > 0 && absTime < frameTimestamps[^1])
                 {
                     absTime = frameTimestamps[^1];
@@ -178,9 +185,11 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
 
     private static string[] BuildArgs(
         string mediaPath,
+        double mediaStartOffsetSeconds,
         double startSeconds,
         double spanSeconds,
         double intervalSeconds,
+        int thumbHeight,
         int cols,
         int rows,
         string outputPath)
@@ -203,20 +212,22 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         double readDuration = spanSeconds + Math.Min(1.0, intervalSeconds * 0.5);
         string ssText = startSeconds.ToString("0.###", CultureInfo.InvariantCulture);
         string tText = readDuration.ToString("0.###", CultureInfo.InvariantCulture);
+        string shiftedT = ThumbnailService.FormatShiftedTimeExpr(mediaStartOffsetSeconds + startSeconds);
         string intervalExpr = intervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
-        string selectExpr = $"if(isnan(t)\\,0\\,if(gte(t\\,-0.05)*gte(max(0\\,floor((t+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor((t+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
+        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
 
         args.Add("-ss");
         args.Add(ssText);
         args.Add("-t");
         args.Add(tText);
+        args.Add("-copyts");
         args.Add("-i");
         args.Add(mediaPath);
         args.Add("-an");
         args.Add("-sn");
         args.Add("-dn");
         args.Add("-vf");
-        args.Add($"select='{selectExpr}',scale={ThumbWidth}:-2,showinfo,tile={cols}x{rows}:color=0x22262E");
+        args.Add($"select='{selectExpr}',scale={ThumbWidth}:{thumbHeight},showinfo,tile={cols}x{rows}:color=0x22262E");
         args.Add("-frames:v");
         args.Add("1");
         args.Add("-q:v");
@@ -243,10 +254,9 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         }
 
         if (double.TryParse(ptsSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedPts)
-            && double.IsFinite(parsedPts)
-            && parsedPts >= -0.05)
+            && double.IsFinite(parsedPts))
         {
-            ptsTime = Math.Max(0.0, parsedPts);
+            ptsTime = parsedPts;
             return true;
         }
 
@@ -321,6 +331,30 @@ public sealed class RangeThumbnailStrip : IRangeThumbnailProvider
         double rel = Math.Max(0.0, time.TotalSeconds - RangeStartSeconds);
         int rawIndex = (int)Math.Round(rel / Layout.IntervalSeconds, MidpointRounding.AwayFromZero);
         return Math.Clamp(rawIndex, 0, validLimit - 1);
+    }
+
+    public bool TryGetTimestampForTime(TimeSpan time, out double frameSeconds)
+    {
+        frameSeconds = 0.0;
+        if (_disposed || Layout.Count <= 0 || Layout.IntervalSeconds <= 0)
+        {
+            return false;
+        }
+
+        int index = IndexForTime(time);
+        int validLimit = Math.Max(1, Math.Min(Layout.ValidFrameCount, Layout.Count));
+        if (Layout.FrameTimestamps is { Count: > 0 } timestamps)
+        {
+            int limit = Math.Min(validLimit, timestamps.Count);
+            if (limit > 0)
+            {
+                frameSeconds = timestamps[Math.Clamp(index, 0, limit - 1)];
+                return true;
+            }
+        }
+
+        frameSeconds = RangeStartSeconds + (index * Layout.IntervalSeconds);
+        return true;
     }
 
     public IImage? GetThumbnail(TimeSpan time)

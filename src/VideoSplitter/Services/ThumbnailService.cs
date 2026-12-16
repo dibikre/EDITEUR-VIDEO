@@ -16,7 +16,7 @@ public sealed class ThumbnailService : IThumbnailService
     private const int GridRows = 10;
     private const int CellsPerSheet = GridColumns * GridRows;
     private const int MaxStderrLines = 20;
-    private const int CurrentMetaVersion = 4;
+    private const int CurrentMetaVersion = 5;
     private const double SkipFrameNoKeyThresholdSeconds = 1800.0;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -311,6 +311,8 @@ public sealed class ThumbnailService : IThumbnailService
         object stderrLock = new();
         double totalSeconds = Math.Max(0.1, media.Duration.TotalSeconds);
         double totalMicros = totalSeconds * 1_000_000.0;
+        double startOffsetSeconds = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
+        long startOffsetMicros = (long)Math.Round(startOffsetSeconds * 1_000_000.0);
 
         int decodedFrames = 0;
         int nonBlackFrames = 0;
@@ -354,12 +356,13 @@ public sealed class ThumbnailService : IThumbnailService
                 return;
             }
 
-            if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long us) && us >= 0)
+            if (long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long us))
             {
                 // Ignorer les valeurs gonflees du filtre tile tant qu'aucune progression showinfo n'a besoin de bornage.
                 if (decodedFrames == 0)
                 {
-                    double fraction = Math.Clamp(us / totalMicros, 0.0, 0.99);
+                    long normalizedUs = Math.Max(0L, us - startOffsetMicros);
+                    double fraction = Math.Clamp(normalizedUs / totalMicros, 0.0, 0.99);
                     progress?.Report(fraction);
                 }
             }
@@ -377,7 +380,8 @@ public sealed class ThumbnailService : IThumbnailService
                 if (TryParseShowInfoFrame(line, out double ptsTime, out bool isSolidBlack))
                 {
                     int currentCount = Interlocked.Increment(ref decodedFrames);
-                    double normalizedPts = Math.Clamp(ptsTime, 0.0, totalSeconds);
+                    double relativePts = ptsTime - startOffsetSeconds;
+                    double normalizedPts = Math.Clamp(relativePts, 0.0, totalSeconds);
                     if (frameTimestamps.Count > 0 && normalizedPts < frameTimestamps[^1])
                     {
                         normalizedPts = frameTimestamps[^1];
@@ -397,7 +401,7 @@ public sealed class ThumbnailService : IThumbnailService
                     }
 
                     double frameFraction = layout.Count > 0 ? currentCount / (double)layout.Count : 0.0;
-                    double timeFraction = ptsTime > 0 ? ptsTime / totalSeconds : frameFraction;
+                    double timeFraction = normalizedPts > 0 ? normalizedPts / totalSeconds : frameFraction;
                     double fraction = Math.Clamp(Math.Max(frameFraction, timeFraction), 0.0, 0.99);
                     progress?.Report(fraction);
                 }
@@ -511,10 +515,9 @@ public sealed class ThumbnailService : IThumbnailService
             }
 
             if (double.TryParse(ptsSpan, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedPts)
-                && double.IsFinite(parsedPts)
-                && parsedPts >= -0.05)
+                && double.IsFinite(parsedPts))
             {
-                ptsTime = Math.Max(0.0, parsedPts);
+                ptsTime = parsedPts;
             }
         }
 
@@ -587,17 +590,20 @@ public sealed class ThumbnailService : IThumbnailService
             args.Add("2");
         }
 
+        double startOffset = double.IsFinite(media.StartTime.TotalSeconds) ? media.StartTime.TotalSeconds : 0.0;
+        string shiftedT = FormatShiftedTimeExpr(startOffset);
         string intervalExpr = layout.IntervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
-        string selectExpr = $"if(isnan(t)\\,0\\,if(gte(t\\,-0.05)*gte(max(0\\,floor((t+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor((t+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
+        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
         string outputPattern = Path.Combine(layout.Directory, "sprite_%03d.jpg");
 
+        args.Add("-copyts");
         args.Add("-i");
         args.Add(media.Path);
         args.Add("-an");
         args.Add("-sn");
         args.Add("-dn");
         args.Add("-vf");
-        args.Add($"select='{selectExpr}',scale=160:-2,showinfo,tile=10x10:color=0x22262E");
+        args.Add($"select='{selectExpr}',scale={layout.ThumbWidth}:{layout.ThumbHeight},showinfo,tile={layout.Columns}x{layout.Rows}:color=0x22262E");
         args.Add("-q:v");
         args.Add("5");
         args.Add("-start_number");
@@ -608,6 +614,17 @@ public sealed class ThumbnailService : IThumbnailService
         args.Add(outputPattern);
 
         return args.ToArray();
+    }
+
+    internal static string FormatShiftedTimeExpr(double offsetSeconds)
+    {
+        if (Math.Abs(offsetSeconds) < 1e-6)
+        {
+            return "t";
+        }
+
+        string mag = Math.Abs(offsetSeconds).ToString("0.######", CultureInfo.InvariantCulture);
+        return offsetSeconds > 0 ? $"(t-{mag})" : $"(t+{mag})";
     }
 
     private void PrepareEmptyDirectory(string directory)
