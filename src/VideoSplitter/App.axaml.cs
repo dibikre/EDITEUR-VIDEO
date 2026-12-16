@@ -72,7 +72,7 @@ public partial class App : Application
     private static void ConfigureServices(IServiceCollection services)
     {
         services.AddSingleton<IAppLogger, FileLogger>();
-        services.AddSingleton(_ => new LibVLC("--avcodec-hw=any", "--no-video-title-show", "--no-input-fast-seek"));
+        services.AddSingleton(_ => new LibVLC("--avcodec-hw=any", "--no-video-title-show", "--no-input-fast-seek", "--file-caching=200"));
         services.AddSingleton(sp => new VlcMediaPlayer(sp.GetRequiredService<LibVLC>()));
         services.AddSingleton<IFfmpegService, FfmpegService>();
         services.AddSingleton<ICacheService, CacheService>();

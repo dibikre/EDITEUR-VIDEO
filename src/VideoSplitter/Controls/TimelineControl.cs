@@ -1545,7 +1545,6 @@ public sealed class TimelineControl : Control
         InvalidateVisual();
         UpdateHoverPopup(pos, target);
 
-        SeekRequested?.Invoke(this, target);
         e.Handled = true;
     }
 
@@ -1613,7 +1612,10 @@ public sealed class TimelineControl : Control
 
             _dragPositionSeconds = hoverTime.TotalSeconds;
             UpdateEdgeScrollTimer(pos.X);
-            SeekRequested?.Invoke(this, hoverTime);
+            if (_hasPlayheadDragMoved)
+            {
+                SeekRequested?.Invoke(this, hoverTime);
+            }
         }
         else
         {

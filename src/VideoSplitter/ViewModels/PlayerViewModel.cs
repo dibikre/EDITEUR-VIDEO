@@ -10,7 +10,7 @@ namespace VideoSplitter.ViewModels;
 
 public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 {
-    private const long ScrubThrottleMilliseconds = 50;
+    private const long ScrubThrottleMilliseconds = 90;
 
     public static readonly string[] SupportedVideoExtensions =
     [
@@ -24,12 +24,17 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
     private readonly IRangeThumbnailService _rangeThumbnailService;
     private readonly IHoverThumbnailService _hoverThumbnailService;
     private readonly IAppLogger _logger;
+    private readonly SemaphoreSlim _vlcSeekLock = new(1, 1);
+    private readonly object _seekSignalLock = new();
 
     private CancellationTokenSource? _openCts;
     private CancellationTokenSource? _thumbnailCts;
     private CancellationTokenSource? _rangeThumbnailCts;
+    private TaskCompletionSource<long>? _pendingSeekTcs;
     private Media? _currentMedia;
     private int _pauseOnFirstPlay;
+    private int _suppressPlayingEvents;
+    private int _userPlayIntended;
     private int _hasVoutForCurrentOpen;
     private long _openGeneration;
     private long _seekGeneration;
@@ -206,10 +211,13 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         Interlocked.Increment(ref _openGeneration);
         Interlocked.Increment(ref _seekGeneration);
         Interlocked.Exchange(ref _pauseOnFirstPlay, 0);
+        Interlocked.Exchange(ref _suppressPlayingEvents, 0);
+        Interlocked.Exchange(ref _userPlayIntended, 0);
         Interlocked.Exchange(ref _pendingSeekTargetMs, -1);
         Interlocked.Exchange(ref _hasVoutForCurrentOpen, 0);
         Volatile.Write(ref _lastSeekTargetMs, -1);
         Volatile.Write(ref _seekSuppressUntilTick, 0);
+        CancelPendingSeekSignal();
 
         await Task.Run(() =>
         {
@@ -280,11 +288,15 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             _mediaPlayer.Volume = Volume;
             _mediaPlayer.SetRate((float)Speed);
 
+            Interlocked.Increment(ref _seekGeneration);
+            Interlocked.Exchange(ref _suppressPlayingEvents, 0);
+            Interlocked.Exchange(ref _userPlayIntended, 0);
             Interlocked.Exchange(ref _pendingSeekTargetMs, -1);
             Interlocked.Exchange(ref _hasVoutForCurrentOpen, 0);
             Interlocked.Exchange(ref _pauseOnFirstPlay, 1);
             Volatile.Write(ref _lastSeekTargetMs, -1);
             Volatile.Write(ref _seekSuppressUntilTick, 0);
+            CancelPendingSeekSignal();
 
             // Couper temporairement le son pendant le pre-roll de la premiere image
             _mediaPlayer.Mute = true;
@@ -513,6 +525,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
         if (Interlocked.Exchange(ref _pauseOnFirstPlay, 0) == 1)
         {
+            Volatile.Write(ref _userPlayIntended, 1);
             _mediaPlayer.Mute = IsMuted;
             if (_mediaPlayer.State == VLCState.Paused)
             {
@@ -523,14 +536,31 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             return;
         }
 
+        if (Interlocked.Exchange(ref _suppressPlayingEvents, 0) == 1)
+        {
+            Volatile.Write(ref _userPlayIntended, 1);
+            Interlocked.Increment(ref _seekGeneration);
+            CancelPendingSeekSignal();
+            _mediaPlayer.Mute = IsMuted;
+            if (!_mediaPlayer.IsPlaying)
+            {
+                _mediaPlayer.Play();
+            }
+
+            IsPlaying = true;
+            return;
+        }
+
         if (_mediaPlayer.IsPlaying)
         {
+            Volatile.Write(ref _userPlayIntended, 0);
             _mediaPlayer.SetPause(true);
             return;
         }
 
         if (_mediaPlayer.State == VLCState.Ended)
         {
+            Volatile.Write(ref _userPlayIntended, 1);
             Interlocked.Exchange(ref _pauseOnFirstPlay, 0);
             Interlocked.Exchange(ref _pendingSeekTargetMs, -1);
             _mediaPlayer.Mute = IsMuted;
@@ -542,6 +572,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             return;
         }
 
+        Volatile.Write(ref _userPlayIntended, 1);
         _mediaPlayer.Play();
     }
 
@@ -553,6 +584,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             return;
         }
 
+        Volatile.Write(ref _userPlayIntended, 0);
         if (_mediaPlayer.IsPlaying)
         {
             _mediaPlayer.SetPause(true);
@@ -610,6 +642,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             return;
         }
 
+        Volatile.Write(ref _userPlayIntended, 0);
         if (_mediaPlayer.IsPlaying)
         {
             _mediaPlayer.SetPause(true);
@@ -622,7 +655,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             : (long)Position.TotalMilliseconds;
         long targetMs = Math.Max(0L, currentMs - stepMs);
 
-        SeekInternal(TimeSpan.FromMilliseconds(targetMs));
+        SeekInternal(TimeSpan.FromMilliseconds(targetMs), isFinalSeek: true, isStepBackward: true);
     }
 
     [RelayCommand(CanExecute = nameof(IsMediaLoaded))]
@@ -673,6 +706,14 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     public void PauseIfPlaying()
     {
+        Volatile.Write(ref _userPlayIntended, 0);
+        if (Interlocked.Exchange(ref _suppressPlayingEvents, 0) == 1)
+        {
+            Interlocked.Increment(ref _seekGeneration);
+            CancelPendingSeekSignal();
+            _mediaPlayer.Mute = IsMuted;
+        }
+
         if (_mediaPlayer.IsPlaying)
         {
             _mediaPlayer.SetPause(true);
@@ -702,7 +743,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             return;
         }
 
-        SeekInternal(target);
+        SeekInternal(target, isFinalSeek: true);
     }
 
     public void SeekFromBar(TimeSpan target, bool isFinal)
@@ -719,10 +760,10 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         }
 
         _lastScrubSeekTickMs = now;
-        SeekInternal(target);
+        SeekInternal(target, isFinalSeek: isFinal);
     }
 
-    private void SeekInternal(TimeSpan target)
+    private void SeekInternal(TimeSpan target, bool isFinalSeek, bool isStepBackward = false)
     {
         TimeSpan clamped = ClampToDuration(target);
 
@@ -731,12 +772,14 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         long seekGen = Interlocked.Increment(ref _seekGeneration);
         Interlocked.Increment(ref _stepGeneration);
         Volatile.Write(ref _lastSeekTargetMs, targetMs);
-        Volatile.Write(ref _seekSuppressUntilTick, Environment.TickCount64 + 180);
+        Volatile.Write(ref _seekSuppressUntilTick, Environment.TickCount64 + 320);
 
         Position = clamped;
 
         if (_mediaPlayer.State == VLCState.Ended)
         {
+            Interlocked.Exchange(ref _suppressPlayingEvents, 0);
+            CancelPendingSeekSignal();
             long generation = Interlocked.Increment(ref _openGeneration);
             Interlocked.Exchange(ref _pendingSeekTargetMs, targetMs);
             Interlocked.Exchange(ref _hasVoutForCurrentOpen, 0);
@@ -751,25 +794,129 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
             return;
         }
 
-        bool wasPlaying = _mediaPlayer.IsPlaying;
-        _mediaPlayer.Time = targetMs;
-
-        if (!wasPlaying)
+        bool isPlayingNow = Volatile.Read(ref _userPlayIntended) == 1
+            || IsPlaying
+            || (_mediaPlayer.IsPlaying && Volatile.Read(ref _suppressPlayingEvents) == 0);
+        if (isPlayingNow || !isFinalSeek)
         {
             _ = Task.Run(async () =>
             {
-                await Task.Delay(90).ConfigureAwait(false);
+                await _vlcSeekLock.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    if (_disposed
+                        || Volatile.Read(ref _openGeneration) != openGen
+                        || Volatile.Read(ref _seekGeneration) != seekGen)
+                    {
+                        return;
+                    }
+
+                    _mediaPlayer.Time = targetMs;
+                }
+                finally
+                {
+                    _vlcSeekLock.Release();
+                }
+            });
+            return;
+        }
+
+        // En pause (LibVLC 3.x), SetTime seul peut laisser vout sur l'ancienne image (surtout WebM/MKV en decodage materiel).
+        // Une micro-impulsion muette force le pipeline de decodage et VideoView a afficher exactement l'image cible.
+        _ = Task.Run(async () =>
+        {
+            await _vlcSeekLock.WaitAsync().ConfigureAwait(false);
+            bool didSuppress = false;
+            try
+            {
                 if (_disposed
                     || Volatile.Read(ref _openGeneration) != openGen
-                    || Volatile.Read(ref _seekGeneration) != seekGen)
+                    || Volatile.Read(ref _seekGeneration) != seekGen
+                    || Volatile.Read(ref _userPlayIntended) == 1)
                 {
                     return;
                 }
 
-                if (_mediaPlayer.State == VLCState.Paused)
+                if (_mediaPlayer.State != VLCState.Paused)
+                {
+                    _mediaPlayer.Time = targetMs;
+                    return;
+                }
+
+                long preSeekMs = _mediaPlayer.Time;
+                didSuppress = true;
+                Interlocked.Exchange(ref _suppressPlayingEvents, 1);
+                _mediaPlayer.Mute = true;
+                _mediaPlayer.Time = targetMs;
+
+                await Task.Delay(15).ConfigureAwait(false);
+                if (_disposed
+                    || Volatile.Read(ref _openGeneration) != openGen
+                    || Volatile.Read(ref _seekGeneration) != seekGen
+                    || Volatile.Read(ref _userPlayIntended) == 1)
+                {
+                    return;
+                }
+
+                TaskCompletionSource<long> frameSignal = ResetPendingSeekSignal();
+                _mediaPlayer.SetPause(false);
+
+                long deadlineTick = Environment.TickCount64 + 220;
+                while (!_disposed
+                    && Volatile.Read(ref _openGeneration) == openGen
+                    && Volatile.Read(ref _seekGeneration) == seekGen
+                    && Volatile.Read(ref _userPlayIntended) == 0)
+                {
+                    long remainingMs = deadlineTick - Environment.TickCount64;
+                    if (remainingMs <= 0)
+                    {
+                        break;
+                    }
+
+                    Task completed = await Task.WhenAny(frameSignal.Task, Task.Delay((int)Math.Min(remainingMs, 220))).ConfigureAwait(false);
+                    if (completed != frameSignal.Task)
+                    {
+                        break;
+                    }
+
+                    long signaledMs = await frameSignal.Task.ConfigureAwait(false);
+                    bool closeToTarget = Math.Abs(signaledMs - targetMs) <= 1500;
+                    bool stillAtOldPos = preSeekMs >= 0
+                        && Math.Abs(preSeekMs - targetMs) > 120
+                        && Math.Abs(signaledMs - preSeekMs) < 60
+                        && Math.Abs(signaledMs - targetMs) > Math.Abs(signaledMs - preSeekMs);
+
+                    if (closeToTarget && !stillAtOldPos)
+                    {
+                        await Task.Delay(isStepBackward ? 15 : 25).ConfigureAwait(false);
+                        break;
+                    }
+
+                    frameSignal = ResetPendingSeekSignal();
+                }
+
+                if (_disposed
+                    || Volatile.Read(ref _openGeneration) != openGen
+                    || Volatile.Read(ref _seekGeneration) != seekGen
+                    || Volatile.Read(ref _userPlayIntended) == 1)
+                {
+                    return;
+                }
+
+                _mediaPlayer.SetPause(true);
+                for (int wait = 0; wait < 4 && _mediaPlayer.State != VLCState.Paused; wait++)
+                {
+                    await Task.Delay(20).ConfigureAwait(false);
+                }
+
+                if (!_disposed
+                    && Volatile.Read(ref _openGeneration) == openGen
+                    && Volatile.Read(ref _seekGeneration) == seekGen
+                    && Volatile.Read(ref _userPlayIntended) == 0
+                    && _mediaPlayer.State == VLCState.Paused)
                 {
                     long actualMs = _mediaPlayer.Time;
-                    if (actualMs >= 0 && Math.Abs(actualMs - targetMs) is >= 15 and <= 250)
+                    if (actualMs >= 0 && Math.Abs(actualMs - targetMs) > 20)
                     {
                         TimeSpan synced = ClampToDuration(TimeSpan.FromMilliseconds(actualMs));
                         Dispatcher.UIThread.Post(() =>
@@ -777,15 +924,34 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
                             if (!_disposed
                                 && Volatile.Read(ref _openGeneration) == openGen
                                 && Volatile.Read(ref _seekGeneration) == seekGen
-                                && !IsPlaying)
+                                && Volatile.Read(ref _userPlayIntended) == 0)
                             {
                                 Position = synced;
                             }
                         });
                     }
                 }
-            });
-        }
+            }
+            finally
+            {
+                CancelPendingSeekSignal();
+                if (didSuppress
+                    && !_disposed
+                    && Volatile.Read(ref _openGeneration) == openGen
+                    && Volatile.Read(ref _pauseOnFirstPlay) == 0)
+                {
+                    if (Volatile.Read(ref _userPlayIntended) == 0 && _mediaPlayer.IsPlaying)
+                    {
+                        _mediaPlayer.SetPause(true);
+                    }
+
+                    _mediaPlayer.Mute = IsMuted;
+                    Interlocked.Exchange(ref _suppressPlayingEvents, 0);
+                }
+
+                _vlcSeekLock.Release();
+            }
+        });
     }
 
     private TimeSpan ClampToDuration(TimeSpan target)
@@ -836,6 +1002,18 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
         if (Volatile.Read(ref _pauseOnFirstPlay) == 1)
         {
+            return;
+        }
+
+        if (Volatile.Read(ref _suppressPlayingEvents) == 1)
+        {
+            TaskCompletionSource<long>? tcs;
+            lock (_seekSignalLock)
+            {
+                tcs = _pendingSeekTcs;
+            }
+
+            tcs?.TrySetResult(ms);
             return;
         }
 
@@ -947,7 +1125,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     private void OnVlcPlaying(object? sender, EventArgs e)
     {
-        if (Volatile.Read(ref _pauseOnFirstPlay) == 1)
+        if (Volatile.Read(ref _pauseOnFirstPlay) == 1 || Volatile.Read(ref _suppressPlayingEvents) == 1)
         {
             Dispatcher.UIThread.Post(() =>
             {
@@ -970,8 +1148,16 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     private void OnVlcPaused(object? sender, EventArgs e)
     {
+        if (Volatile.Read(ref _suppressPlayingEvents) == 1)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _userPlayIntended, 0);
+
         long openGen = Volatile.Read(ref _openGeneration);
         long seekGen = Volatile.Read(ref _seekGeneration);
+        long stepGen = Volatile.Read(ref _stepGeneration);
 
         Dispatcher.UIThread.Post(() =>
         {
@@ -983,37 +1169,71 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
         _ = Task.Run(async () =>
         {
-            await Task.Delay(25).ConfigureAwait(false);
-            if (_disposed
-                || Volatile.Read(ref _openGeneration) != openGen
-                || Volatile.Read(ref _seekGeneration) != seekGen)
+            foreach (int delayMs in new[] { 25, 95 })
             {
-                return;
-            }
-
-            if (_mediaPlayer.State == VLCState.Paused)
-            {
-                long actualMs = _mediaPlayer.Time;
-                if (actualMs >= 0)
+                await Task.Delay(delayMs).ConfigureAwait(false);
+                if (_disposed
+                    || Volatile.Read(ref _openGeneration) != openGen
+                    || Volatile.Read(ref _seekGeneration) != seekGen
+                    || Volatile.Read(ref _stepGeneration) != stepGen
+                    || Volatile.Read(ref _suppressPlayingEvents) == 1)
                 {
-                    TimeSpan synced = ClampToDuration(TimeSpan.FromMilliseconds(actualMs));
-                    Dispatcher.UIThread.Post(() =>
+                    return;
+                }
+
+                if (_mediaPlayer.State == VLCState.Paused)
+                {
+                    long actualMs = _mediaPlayer.Time;
+                    if (actualMs >= 0)
                     {
-                        if (!_disposed
-                            && Volatile.Read(ref _openGeneration) == openGen
-                            && Volatile.Read(ref _seekGeneration) == seekGen
-                            && !IsPlaying)
+                        TimeSpan synced = ClampToDuration(TimeSpan.FromMilliseconds(actualMs));
+                        Dispatcher.UIThread.Post(() =>
                         {
-                            Position = synced;
-                        }
-                    });
+                            if (!_disposed
+                                && Volatile.Read(ref _openGeneration) == openGen
+                                && Volatile.Read(ref _seekGeneration) == seekGen
+                                && Volatile.Read(ref _stepGeneration) == stepGen
+                                && Volatile.Read(ref _suppressPlayingEvents) == 0
+                                && !IsPlaying)
+                            {
+                                Position = synced;
+                            }
+                        });
+                    }
                 }
             }
         });
     }
 
+    private TaskCompletionSource<long> ResetPendingSeekSignal()
+    {
+        TaskCompletionSource<long>? previous;
+        var next = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_seekSignalLock)
+        {
+            previous = _pendingSeekTcs;
+            _pendingSeekTcs = next;
+        }
+
+        previous?.TrySetCanceled();
+        return next;
+    }
+
+    private void CancelPendingSeekSignal()
+    {
+        TaskCompletionSource<long>? previous;
+        lock (_seekSignalLock)
+        {
+            previous = _pendingSeekTcs;
+            _pendingSeekTcs = null;
+        }
+
+        previous?.TrySetCanceled();
+    }
+
     private void OnVlcStopped(object? sender, EventArgs e)
     {
+        Volatile.Write(ref _userPlayIntended, 0);
         Dispatcher.UIThread.Post(() =>
         {
             if (!_disposed)
@@ -1025,6 +1245,7 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
 
     private void OnVlcEndReached(object? sender, EventArgs e)
     {
+        Volatile.Write(ref _userPlayIntended, 0);
         bool wasPreRoll = Interlocked.Exchange(ref _pauseOnFirstPlay, 0) == 1;
         Dispatcher.UIThread.Post(() =>
         {
@@ -1064,6 +1285,8 @@ public sealed partial class PlayerViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+        Interlocked.Exchange(ref _suppressPlayingEvents, 0);
+        CancelPendingSeekSignal();
         DetachMediaPlayerEvents();
 
         _openCts?.Cancel();
