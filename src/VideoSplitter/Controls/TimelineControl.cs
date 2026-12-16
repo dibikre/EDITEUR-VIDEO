@@ -2399,30 +2399,26 @@ public sealed class TimelineControl : Control
         CancellationToken outerToken = cts.Token;
         try
         {
-            var parallelOptions = new ParallelOptions
-            {
-                MaxDegreeOfParallelism = 2,
-                CancellationToken = outerToken
-            };
-
-            await Parallel.ForEachAsync(tileTimes, parallelOptions, async (tileTime, token) =>
-            {
-                Bitmap? bitmap = await hoverService.GetExactFrameAsync(media, tileTime, token).ConfigureAwait(false);
-                if (bitmap is not null
-                    && !token.IsCancellationRequested
-                    && _isAttached
-                    && Volatile.Read(ref _exactFilmstripGeneration) == generation
-                    && ReferenceEquals(MediaInfo, media))
+            await hoverService.ExtractExactFramesSequentialAsync(
+                media,
+                tileTimes,
+                (_, _) =>
                 {
-                    Dispatcher.UIThread.Post(() =>
+                    if (!outerToken.IsCancellationRequested
+                        && _isAttached
+                        && Volatile.Read(ref _exactFilmstripGeneration) == generation
+                        && ReferenceEquals(MediaInfo, media))
                     {
-                        if (_isAttached && Volatile.Read(ref _exactFilmstripGeneration) == generation)
+                        Dispatcher.UIThread.Post(() =>
                         {
-                            ScheduleRender();
-                        }
-                    }, DispatcherPriority.Render);
-                }
-            }).ConfigureAwait(false);
+                            if (_isAttached && Volatile.Read(ref _exactFilmstripGeneration) == generation)
+                            {
+                                ScheduleRender();
+                            }
+                        }, DispatcherPriority.Render);
+                    }
+                },
+                outerToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

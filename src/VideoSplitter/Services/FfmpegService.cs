@@ -531,16 +531,17 @@ public sealed class FfmpegService : IFfmpegService
 
         string videoCodec = GetString(vs, "codec_name") ?? "inconnu";
 
-        double fps = ParseFraction(GetString(vs, "avg_frame_rate"));
-        if (fps <= 0)
-        {
-            fps = ParseFraction(GetString(vs, "r_frame_rate"));
-        }
-
+        double avgFps = ParseFraction(GetString(vs, "avg_frame_rate"));
+        double realFps = ParseFraction(GetString(vs, "r_frame_rate"));
+        double fps = avgFps > 0 ? avgFps : realFps;
         if (fps <= 0)
         {
             fps = 25.0;
         }
+
+        bool isVariableFrameRate = avgFps > 0
+            && realFps > 0
+            && Math.Abs(avgFps - realFps) / Math.Max(avgFps, realFps) > 0.03;
 
         bool hasAudio = audioStream is not null;
         string? audioCodec = audioStream is not null ? GetString(audioStream.Value, "codec_name") : null;
@@ -585,7 +586,8 @@ public sealed class FfmpegService : IFfmpegService
             VideoCodec: videoCodec,
             AudioCodec: audioCodec,
             HasAudio: hasAudio,
-            StartTime: TimeSpan.FromSeconds(startTimeSeconds));
+            StartTime: TimeSpan.FromSeconds(startTimeSeconds),
+            IsVariableFrameRate: isVariableFrameRate);
     }
 
     private static string? GetString(JsonElement element, string propertyName)

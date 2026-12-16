@@ -86,9 +86,11 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         Directory.CreateDirectory(tempDir);
         string tempFile = Path.Combine(tempDir, $"range_{Guid.NewGuid():N}.jpg");
 
+        bool useDecodedFrameCounter = clampedStart <= 180.0 && !media.IsVariableFrameRate;
+
         try
         {
-            string[] args = BuildArgs(media.Path, startOffsetSeconds, clampedStart, span, intervalSeconds, thumbHeight, cols, rows, tempFile);
+            string[] args = BuildArgs(media, startOffsetSeconds, clampedStart, span, intervalSeconds, thumbHeight, cols, rows, tempFile);
             int decodedCount = 0;
             var frameTimestamps = new List<double>(maxCells);
 
@@ -106,7 +108,7 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                 }
 
                 double absTime = Math.Clamp(rawPts - startOffsetSeconds, 0.0, totalSec);
-                if (absTime < clampedStart - 0.5)
+                if (!useDecodedFrameCounter && absTime < clampedStart - 0.5)
                 {
                     return;
                 }
@@ -117,7 +119,11 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
                     return;
                 }
 
-                if (frameTimestamps.Count > 0 && absTime < frameTimestamps[^1])
+                if (useDecodedFrameCounter && (absTime < clampedStart - 0.5 || (frameTimestamps.Count > 0 && absTime <= frameTimestamps[^1] + 1e-4)))
+                {
+                    absTime = Math.Clamp(clampedStart + (frameTimestamps.Count * intervalSeconds), 0.0, totalSec);
+                }
+                else if (frameTimestamps.Count > 0 && absTime < frameTimestamps[^1])
                 {
                     absTime = frameTimestamps[^1];
                 }
@@ -184,7 +190,7 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
     }
 
     private static string[] BuildArgs(
-        string mediaPath,
+        MediaInfo media,
         double mediaStartOffsetSeconds,
         double startSeconds,
         double spanSeconds,
@@ -209,22 +215,42 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
             args.Add("nokey");
         }
 
-        bool isMpegStream = IsMpegTransportOrProgramStream(mediaPath);
-        double seekStart = isMpegStream ? Math.Max(0.0, startSeconds - 3.0) : startSeconds;
+        bool sequentialFromStart = startSeconds <= 180.0;
+        double seekStart = sequentialFromStart ? 0.0 : Math.Max(0.0, startSeconds - 5.0);
         double readDuration = (startSeconds - seekStart) + spanSeconds + Math.Min(1.0, intervalSeconds * 0.5);
-        string ssText = seekStart.ToString("0.###", CultureInfo.InvariantCulture);
-        string tText = readDuration.ToString("0.###", CultureInfo.InvariantCulture);
-        string shiftedT = ThumbnailService.FormatShiftedTimeExpr(mediaStartOffsetSeconds + startSeconds);
         string intervalExpr = intervalSeconds.ToString("0.######", CultureInfo.InvariantCulture);
-        string selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
 
-        args.Add("-ss");
-        args.Add(ssText);
+        bool useDecodedFrameCounter = sequentialFromStart && !media.IsVariableFrameRate;
+        string selectExpr;
+        if (useDecodedFrameCounter)
+        {
+            double effectiveFps = media.Fps > 0 && double.IsFinite(media.Fps)
+                ? Math.Clamp(media.Fps, 1.0, 240.0)
+                : 25.0;
+            string fpsExpr = effectiveFps.ToString("0.######", CultureInfo.InvariantCulture);
+            string baseFrameTime = $"(n/{fpsExpr})";
+            string shiftedFrameTime = startSeconds > 1e-6
+                ? $"({baseFrameTime}-{startSeconds.ToString("0.######", CultureInfo.InvariantCulture)})"
+                : baseFrameTime;
+            selectExpr = $"if(gte({shiftedFrameTime}\\,-0.0001)*gte(max(0\\,floor(({shiftedFrameTime}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedFrameTime}+1e-4)/{intervalExpr}))+1)*0+1\\,0)";
+        }
+        else
+        {
+            string shiftedT = ThumbnailService.FormatShiftedTimeExpr(mediaStartOffsetSeconds + startSeconds);
+            selectExpr = $"if(isnan(t)\\,0\\,if(gte({shiftedT}\\,-0.05)*gte(max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))\\,ld(0))\\,st(0\\,max(0\\,floor(({shiftedT}+1e-4)/{intervalExpr}))+1)*0+1\\,0))";
+        }
+
+        if (seekStart > 0.0)
+        {
+            args.Add("-ss");
+            args.Add(seekStart.ToString("0.###", CultureInfo.InvariantCulture));
+        }
+
         args.Add("-t");
-        args.Add(tText);
+        args.Add(readDuration.ToString("0.###", CultureInfo.InvariantCulture));
         args.Add("-copyts");
         args.Add("-i");
-        args.Add(mediaPath);
+        args.Add(media.Path);
         args.Add("-an");
         args.Add("-sn");
         args.Add("-dn");
@@ -237,17 +263,6 @@ public sealed class RangeThumbnailService : IRangeThumbnailService
         args.Add(outputPath);
 
         return args.ToArray();
-    }
-
-    private static bool IsMpegTransportOrProgramStream(string path)
-    {
-        string ext = Path.GetExtension(path);
-        return ext.Equals(".ts", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".m2ts", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".mts", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".mpg", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".mpeg", StringComparison.OrdinalIgnoreCase)
-            || ext.Equals(".vob", StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool TryParseShowInfoPtsTime(string line, out double ptsTime)

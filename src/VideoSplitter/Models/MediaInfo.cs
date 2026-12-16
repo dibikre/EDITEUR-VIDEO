@@ -9,4 +9,5 @@ public sealed record MediaInfo(
     string VideoCodec,
     string? AudioCodec,
     bool HasAudio,
-    TimeSpan StartTime = default);
+    TimeSpan StartTime = default,
+    bool IsVariableFrameRate = false);
